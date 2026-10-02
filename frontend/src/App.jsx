@@ -55,6 +55,8 @@ export default function App() {
         fetch(API + "/discogs/hasTokens", { headers: { Authorization: "Bearer " + token } }),
         fetch(API + "/lastfm/checkAuthorized", { headers: { Authorization: "Bearer " + token } }),
       ]);
+      // Expired/invalid session → back to login instead of the OAuth onboarding
+      if (dr.status === 401 || lr.status === 401) { handleLogout(); return; }
       const dd = await dr.json();
       const ld = await lr.json();
       const dOk = dd.status === "authorized";
