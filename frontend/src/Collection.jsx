@@ -28,6 +28,7 @@ function normalizeAlbum(item) {
     labels: bi.labels?.map((l) => l.name) || [],
     format: bi.formats?.[0]?.name || "",
     dateAdded: item.date_added || 0,
+    folderId: item.folder_id ?? null,
   };
 }
 
@@ -293,7 +294,7 @@ const SegControl = ({ options, value, onChange, theme, feel, iconOnly = false })
 
 // ─── Header ───────────────────────────────────────────────────────────────
 
-const Header = ({ t, theme, feel, count, view, setView, search, setSearch, sort, setSort, syncing, syncCount, onOpenSettings, onForceSync, narrow }) => (
+const Header = ({ t, theme, feel, count, view, setView, search, setSearch, sort, setSort, folders, folder, setFolder, syncing, syncCount, onOpenSettings, onForceSync, narrow }) => (
   <header style={{
     padding: narrow ? "12px 16px 10px" : "14px 22px 12px",
     borderBottom: `0.5px solid ${theme.hairline}`,
@@ -382,6 +383,16 @@ const Header = ({ t, theme, feel, count, view, setView, search, setSearch, sort,
           }}>×</button>
         )}
       </div>
+
+      {folders.length > 1 && (
+        <SegControl
+          options={[
+            { v: "all", l: t.folder_all },
+            ...folders.map((f) => ({ v: String(f.id), l: f.name })),
+          ]}
+          value={folder} onChange={setFolder} theme={theme} feel={feel}
+        />
+      )}
 
       {!narrow && (
         <SegControl
@@ -1520,6 +1531,9 @@ export default function Collection({ token, prefs, onOpenSettings, onLogout }) {
   const [syncCount, setSyncCount] = useState(0);
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState("added");
+  const [folders, setFolders] = useState([]);
+  const [folder, setFolderState] = useState(() => localStorage.getItem("crate.folder") || "all");
+  const setFolder = (v) => { setFolderState(v); setFocused(0); localStorage.setItem("crate.folder", v); };
   const [view, setView] = useState("flip");
   const [focused, setFocused] = useState(0);
   const [open, setOpen] = useState(null);
@@ -1544,12 +1558,15 @@ export default function Collection({ token, prefs, onOpenSettings, onLogout }) {
   }
 
   const loadCollection = useCallback(async () => {
-    const [colRes, statusRes] = await Promise.all([
+    const [colRes, statusRes, folderRes] = await Promise.all([
       authFetch("/discogs/collection"),
       authFetch("/syncStatus"),
+      authFetch("/discogs/folders").catch(() => null),
     ]);
     const data = await colRes.json();
     const status = await statusRes.json();
+    const folderData = folderRes?.ok ? await folderRes.json() : [];
+    setFolders(Array.isArray(folderData) ? folderData.filter((f) => f.count > 0) : []);
     setCollection(Array.isArray(data) ? data.map(normalizeAlbum) : []);
     setSyncing(status.running || status.queued > 0);
     setSyncCount(status.queued || 0);
@@ -1577,11 +1594,13 @@ export default function Collection({ token, prefs, onOpenSettings, onLogout }) {
     return () => { clearTimeout(pollRef.current); };
   }, [token]);
 
+  // Fall back to "all" if the saved folder no longer exists (or has no records)
+  const activeFolder = folder !== "all" && folders.some((f) => String(f.id) === folder) ? folder : "all";
+
   const albums = useMemo(() => {
     const q = search.toLowerCase();
-    let list = q
-      ? collection.filter((a) => a.title.toLowerCase().includes(q) || a.artist.toLowerCase().includes(q))
-      : collection;
+    let list = activeFolder === "all" ? collection : collection.filter((a) => String(a.folderId) === activeFolder);
+    if (q) list = list.filter((a) => a.title.toLowerCase().includes(q) || a.artist.toLowerCase().includes(q));
     return [...list].sort((a, b) => {
       if (sort === "title") return a.title.localeCompare(b.title);
       if (sort === "year") return (b.year || 0) - (a.year || 0);
@@ -1589,10 +1608,10 @@ export default function Collection({ token, prefs, onOpenSettings, onLogout }) {
       // "added" — newest first
       return (b.dateAdded || 0) - (a.dateAdded || 0);
     });
-  }, [collection, search, sort]);
+  }, [collection, search, sort, activeFolder]);
 
   const isEmpty = !loading && collection.length === 0;
-  const isNoResults = !loading && collection.length > 0 && albums.length === 0 && search.length > 0;
+  const isNoResults = !loading && collection.length > 0 && albums.length === 0 && (search.length > 0 || activeFolder !== "all");
 
   const cssVars = {
     "--display": typePair.display,
@@ -1611,9 +1630,10 @@ export default function Collection({ token, prefs, onOpenSettings, onLogout }) {
     }}>
       <Header
         t={t} theme={theme} feel={feel}
-        count={collection.length} view={view} setView={setView}
+        count={activeFolder === "all" ? collection.length : (folders.find((f) => String(f.id) === activeFolder)?.count ?? 0)} view={view} setView={setView}
         search={search} setSearch={setSearch}
         sort={sort} setSort={setSort}
+        folders={folders} folder={activeFolder} setFolder={setFolder}
         syncing={syncing} syncCount={syncCount}
         onOpenSettings={onOpenSettings}
         onForceSync={() => triggerSync(true)}

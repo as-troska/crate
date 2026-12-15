@@ -112,6 +112,19 @@ async function getIdentityForUser(userId) {
     return await response.json();
 }
 
+async function getFoldersFromDiscogs(userId) {
+    const identity = await getIdentityForUser(userId);
+    const creds = db.prepare("SELECT * FROM user_credentials WHERE user_id = ?").get(userId);
+    const response = await fetch(`https://api.discogs.com/users/${identity.username}/collection/folders`, {
+        headers: {
+            "Authorization": makeAuthString(creds.discogs_oauth_token, creds.discogs_oauth_token_secret),
+            "User-Agent": "Crate/1.0"
+        }
+    });
+    const data = await response.json();
+    return Array.isArray(data.folders) ? data.folders : [];
+}
+
 async function getCollectionFromDiscogs(userId) {
     const identity = await getIdentityForUser(userId);
     const creds = db.prepare("SELECT * FROM user_credentials WHERE user_id = ?").get(userId);
@@ -138,7 +151,7 @@ async function getCollectionFromDiscogs(userId) {
 
 async function getCollection(req, res) {
     const rows = db.prepare(`
-        SELECT c.instance_id, c.release_id, c.date_added, c.basic_information, r.data
+        SELECT c.instance_id, c.release_id, c.date_added, c.folder_id, c.basic_information, r.data
         FROM collections c
         LEFT JOIN releases r ON c.release_id = r.release_id
         WHERE c.user_id = ?
@@ -149,11 +162,24 @@ async function getCollection(req, res) {
         instance_id: row.instance_id,
         release_id: row.release_id,
         date_added: row.date_added,
+        folder_id: row.folder_id,
         basic_information: row.basic_information ? JSON.parse(row.basic_information) : null,
         release_data: row.data ? JSON.parse(row.data) : null
     }));
 
     res.json(collection);
+}
+
+// Folders other than "All" (id 0), with counts from the locally synced collection.
+async function getFolders(req, res) {
+    const rows = db.prepare(`
+        SELECT f.folder_id, f.name,
+               (SELECT COUNT(*) FROM collections c WHERE c.user_id = f.user_id AND c.folder_id = f.folder_id) AS count
+        FROM collection_folders f
+        WHERE f.user_id = ? AND f.folder_id != 0
+        ORDER BY f.name COLLATE NOCASE
+    `).all(req.userId);
+    res.json(rows.map(r => ({ id: r.folder_id, name: r.name, count: r.count })));
 }
 
 async function getTracklist(req, res) {
@@ -221,6 +247,8 @@ exports.hasTokens = hasTokens;
 exports.captureVerifier = captureVerifier;
 exports.getCollection = getCollection;
 exports.getTracklist = getTracklist;
+exports.getFolders = getFolders;
+exports.getFoldersFromDiscogs = getFoldersFromDiscogs;
 exports.refreshRelease = refreshRelease;
 exports.getCollectionFromDiscogs = getCollectionFromDiscogs;
 exports.makeAuthString = makeAuthString;

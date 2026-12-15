@@ -105,6 +105,7 @@ export const I18N = {
     syncing_records: "synkroniserer",
     privacy: "Personvern",
     loading: "Laster …",
+    folder_all: "Alle",
   },
   en: {
     appName: "Crate",
@@ -209,6 +210,7 @@ export const I18N = {
     syncing_records: "syncing",
     privacy: "Privacy",
     loading: "Loading …",
+    folder_all: "All",
   },
 };
 

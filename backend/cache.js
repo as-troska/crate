@@ -27,6 +27,19 @@ async function syncCollection(userId, { force = false } = {}) {
 
     const releases = await discogs.getCollectionFromDiscogs(userId);
 
+    // Folder names (e.g. "Vinyl", "CD"). Non-fatal if it fails.
+    try {
+        const folders = await discogs.getFoldersFromDiscogs(userId);
+        const replaceFolders = db.transaction((list) => {
+            db.prepare("DELETE FROM collection_folders WHERE user_id = ?").run(userId);
+            const ins = db.prepare("INSERT INTO collection_folders (user_id, folder_id, name, count) VALUES (?, ?, ?, ?)");
+            for (const f of list) ins.run(userId, f.id, f.name, f.count ?? null);
+        });
+        replaceFolders(folders);
+    } catch (e) {
+        console.error(`Folder sync failed for user ${userId}:`, e.message);
+    }
+
     const existing = db.prepare("SELECT instance_id FROM collections WHERE user_id = ?").all(userId);
     const existingIds = new Set(existing.map(r => r.instance_id));
     const freshIds = new Set(releases.map(r => r.instance_id));
@@ -39,8 +52,8 @@ async function syncCollection(userId, { force = false } = {}) {
                 ? Math.floor(new Date(release.date_added).getTime() / 1000)
                 : null;
             db.prepare(
-                "INSERT OR REPLACE INTO collections (user_id, instance_id, release_id, date_added, basic_information) VALUES (?, ?, ?, ?, ?)"
-            ).run(userId, release.instance_id, release.id, dateAdded, JSON.stringify(release.basic_information));
+                "INSERT OR REPLACE INTO collections (user_id, instance_id, release_id, date_added, folder_id, basic_information) VALUES (?, ?, ?, ?, ?, ?)"
+            ).run(userId, release.instance_id, release.id, dateAdded, release.folder_id ?? null, JSON.stringify(release.basic_information));
 
             const cover = release.basic_information?.cover_image;
             if (cover) newCoverUrls.push(cover);
@@ -53,6 +66,14 @@ async function syncCollection(userId, { force = false } = {}) {
             }
         }
     }
+
+    // Records can be moved between folders on Discogs; keep folder_id current for existing rows too
+    const updateFolder = db.prepare("UPDATE collections SET folder_id = ? WHERE user_id = ? AND instance_id = ?");
+    db.transaction(() => {
+        for (const release of releases) {
+            if (existingIds.has(release.instance_id)) updateFolder.run(release.folder_id ?? null, userId, release.instance_id);
+        }
+    })();
 
     for (const { instance_id } of existing) {
         if (!freshIds.has(instance_id)) {

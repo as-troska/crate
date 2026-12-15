@@ -37,6 +37,7 @@ app.get("/discogs/fetchTokens", auth.authMiddleware, discogs.fetchTokens);
 app.get("/discogs/hasTokens", auth.authMiddleware, discogs.hasTokens);
 app.get("/discogs/authorize", discogs.captureVerifier);   // OAuth callback, no session needed
 app.get("/discogs/collection", auth.authMiddleware, discogs.getCollection);
+app.get("/discogs/folders", auth.authMiddleware, discogs.getFolders);
 app.get("/discogs/tracklist/:releaseId", auth.authMiddleware, discogs.getTracklist);
 app.post("/discogs/refreshRelease/:releaseId", auth.authMiddleware, discogs.refreshRelease);
 

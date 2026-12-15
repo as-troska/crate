@@ -3,6 +3,7 @@
 --   sqlite3 user.db < CREATESCRIPT.sql
 
 DROP TABLE IF EXISTS releases;
+DROP TABLE IF EXISTS collection_folders;
 DROP TABLE IF EXISTS collections;
 DROP TABLE IF EXISTS user_credentials;
 DROP TABLE IF EXISTS sessions;
@@ -41,8 +42,18 @@ CREATE TABLE collections (
     instance_id       INTEGER NOT NULL,
     release_id        INTEGER NOT NULL,
     date_added        INTEGER,
+    folder_id         INTEGER,
     basic_information TEXT,
     PRIMARY KEY (user_id, instance_id)
+);
+
+-- Per-user Discogs collection folders (e.g. "Vinyl", "CD"). Refreshed on every sync.
+CREATE TABLE collection_folders (
+    user_id   INTEGER NOT NULL REFERENCES users(id),
+    folder_id INTEGER NOT NULL,
+    name      TEXT    NOT NULL,
+    count     INTEGER,
+    PRIMARY KEY (user_id, folder_id)
 );
 
 -- Shared release cache. Fetched once, permanently cached.
