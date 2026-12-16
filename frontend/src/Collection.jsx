@@ -716,6 +716,26 @@ const Meta = ({ label, value, theme }) => (
   </div>
 );
 
+const ImageNavButton = ({ side, onClick }) => (
+  <button
+    onClick={onClick}
+    aria-label={side === "left" ? "Previous image" : "Next image"}
+    style={{
+      position: "absolute", top: "50%", [side]: 8, transform: "translateY(-50%)",
+      width: 36, height: 36, borderRadius: 18, border: 0,
+      background: "rgba(0,0,0,0.55)", color: "#fff", cursor: "pointer",
+      display: "flex", alignItems: "center", justifyContent: "center",
+    }}
+  >
+    <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+      <polyline
+        points={side === "left" ? "8,1 3,6 8,11" : "4,1 9,6 4,11"}
+        stroke="currentColor" strokeWidth="1.6" fill="none"
+      />
+    </svg>
+  </button>
+);
+
 const RecordModal = ({ album: baseAlbum, token, t, theme, feel, onClose, onPlay, narrow }) => {
   const [detail, setDetail] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -729,6 +749,20 @@ const RecordModal = ({ album: baseAlbum, token, t, theme, feel, onClose, onPlay,
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
+
+  // Arrow keys browse images. Capture phase + stopPropagation so the
+  // flip view behind the modal doesn't move as well.
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      if (e.target.tagName === "INPUT") return;
+      e.stopPropagation();
+      e.preventDefault();
+      stepImage(e.key === "ArrowRight" ? 1 : -1);
+    };
+    window.addEventListener("keydown", onKey, { capture: true });
+    return () => window.removeEventListener("keydown", onKey, { capture: true });
+  });
 
   async function loadDetail() {
     setLoading(true);
@@ -758,6 +792,18 @@ const RecordModal = ({ album: baseAlbum, token, t, theme, feel, onClose, onPlay,
 
   const album = detail || baseAlbum;
   const images = detail?.images?.filter((i) => i.uri) || (baseAlbum.coverImage ? [{ uri: baseAlbum.coverImage }] : []);
+
+  function stepImage(delta) {
+    if (images.length < 2) return;
+    setImgIdx((i) => (i + delta + images.length) % images.length);
+  }
+
+  const touchStartX = useRef(null);
+  const thumbStripRef = useRef(null);
+  useEffect(() => {
+    const el = thumbStripRef.current?.children[imgIdx];
+    el?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
+  }, [imgIdx]);
 
   // Group tracks by side
   const sides = useMemo(() => {
@@ -834,11 +880,31 @@ const RecordModal = ({ album: baseAlbum, token, t, theme, feel, onClose, onPlay,
             overflow: "hidden", background: "#111",
           }}>
             {images.length > 0 ? (
-              <img
-                src={imgUrl(images[imgIdx]?.uri || "")}
-                alt={album.title}
-                style={{ width: "100%", height: "100%", objectFit: "contain", background: "#111", display: "block" }}
-              />
+              <>
+                <img
+                  src={imgUrl(images[imgIdx]?.uri || "")}
+                  alt={album.title}
+                  onTouchStart={(e) => { touchStartX.current = e.touches[0].clientX; }}
+                  onTouchEnd={(e) => {
+                    if (touchStartX.current == null) return;
+                    const dx = e.changedTouches[0].clientX - touchStartX.current;
+                    touchStartX.current = null;
+                    if (Math.abs(dx) > 40) stepImage(dx < 0 ? 1 : -1);
+                  }}
+                  style={{ width: "100%", height: "100%", objectFit: "contain", background: "#111", display: "block" }}
+                />
+                {images.length > 1 && (
+                  <>
+                    <ImageNavButton side="left" onClick={() => stepImage(-1)} />
+                    <ImageNavButton side="right" onClick={() => stepImage(1)} />
+                    <div style={{
+                      position: "absolute", bottom: 8, right: 8,
+                      padding: "3px 8px", background: "rgba(0,0,0,0.6)", color: "#fff",
+                      fontFamily: "var(--mono)", fontSize: 10, letterSpacing: "0.08em",
+                    }}>{imgIdx + 1} / {images.length}</div>
+                  </>
+                )}
+              </>
             ) : loading ? (
               <div style={{
                 width: "100%", height: "100%",
@@ -858,14 +924,25 @@ const RecordModal = ({ album: baseAlbum, token, t, theme, feel, onClose, onPlay,
             width: narrow ? "auto" : "100%",
           }}>
             {images.length > 1 && (
-              <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                {images.map((_, i) => (
-                  <button key={i} onClick={() => setImgIdx(i)} style={{
-                    width: i === imgIdx ? 18 : 6, height: 6, borderRadius: 3,
-                    background: i === imgIdx ? theme.accent : theme.hairlineStrong,
-                    border: 0, cursor: "pointer",
-                    transition: "width 180ms, background 180ms",
-                  }} />
+              <div ref={thumbStripRef} style={{
+                display: "flex", gap: 6, width: "100%",
+                overflowX: "auto", paddingBottom: 4,
+              }}>
+                {images.map((img, i) => (
+                  <button key={i} onClick={() => setImgIdx(i)} title={`${i + 1} / ${images.length}`} style={{
+                    flex: "0 0 auto", width: 52, height: 52, padding: 0,
+                    border: `2px solid ${i === imgIdx ? theme.accent : "transparent"}`,
+                    opacity: i === imgIdx ? 1 : 0.6,
+                    background: "#111", cursor: "pointer",
+                    transition: "opacity 150ms, border-color 150ms",
+                  }}>
+                    <img
+                      src={imgUrl(img.uri150 || img.uri)}
+                      alt=""
+                      loading="lazy"
+                      style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+                    />
+                  </button>
                 ))}
               </div>
             )}
@@ -941,6 +1018,18 @@ const RecordModal = ({ album: baseAlbum, token, t, theme, feel, onClose, onPlay,
                   color: theme.ink, margin: "0 0 6px", lineHeight: 1.05,
                 }}>{album.title}</h1>
                 <div style={{ fontFamily: "var(--ui)", fontSize: 18, color: theme.inkMuted }}>{album.artist}</div>
+                {baseAlbum.releaseId && (
+                  <a
+                    href={`https://www.discogs.com/release/${baseAlbum.releaseId}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    style={{
+                      display: "inline-block", marginTop: 10,
+                      fontFamily: "var(--mono)", fontSize: 11, letterSpacing: "0.10em",
+                      textTransform: "uppercase", color: theme.accent, textDecoration: "none",
+                    }}
+                  >{t.view_on_discogs} ↗</a>
+                )}
               </div>
 
               {/* Meta grid */}
