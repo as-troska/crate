@@ -2036,6 +2036,8 @@ export default function Collection({ token, prefs, onOpenSettings, onLogout }) {
         <SpinPicker
           pool={albums}
           mode={view === "grid" ? "grid" : view === "side" ? "flat" : "flow"}
+          sort={sort}
+          startAlbum={view === "grid" ? null : albums[Math.min(focused, albums.length - 1)]}
           t={t} theme={theme} feel={feel} narrow={narrow}
           onClose={() => setSpinOpen(false)}
           onOpen={(album) => {

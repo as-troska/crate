@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useLayoutEffect, useRef } from "react";
+import React, { useState, useEffect, useLayoutEffect, useRef, useMemo } from "react";
 import { imgUrl } from "./imgUrl";
 
 // ─── SpinPicker ───────────────────────────────────────────────────────────
@@ -44,6 +44,21 @@ function randomSlots(pool, n, prev) {
     last = a;
   }
   return out;
+}
+
+const mod = (a, n) => ((a % n) + n) % n;
+
+// What the current sort is "about" for a record: shown big while the reel spins
+function sortKey(album, sort, locale) {
+  if (!album) return "";
+  if (sort === "year") return album.year > 0 ? String(album.year) : "—";
+  if (sort === "added") {
+    const d = album.dateAdded ? new Date(album.dateAdded) : null;
+    return d && !isNaN(d) ? d.toLocaleDateString(locale || "en-GB", { month: "short", year: "numeric" }) : "—";
+  }
+  const s = (sort === "title" ? album.title : album.artistsSort || album.artist) || "";
+  const ch = s.trim().charAt(0).toUpperCase();
+  return /[A-ZÆØÅÄÖÜ]/.test(ch) ? ch : /[0-9]/.test(ch) ? "#" : ch || "—";
 }
 
 // Short mechanical click via WebAudio
@@ -96,7 +111,9 @@ const FLOW_ANGLE = 74;
 const easeOut = (t) => 1 - Math.pow(1 - t, 4.5);
 
 // mode follows the main view: "flow" (coverflow), "flat" (side by side) or "grid"
-export default function SpinPicker({ pool, mode = "flow", t, theme, feel, narrow, onOpen, onClose }) {
+// The pool arrives in the collection's current sort order, and the reel follows it:
+// sleeves pass in that order, so a spin sorted by artist runs through the alphabet.
+export default function SpinPicker({ pool, mode = "flow", sort = "added", startAlbum = null, t, theme, feel, narrow, onOpen, onClose }) {
   const rootRef = useRef(null);
   const viewRef = useRef(null);
   const pointerRef = useRef(null);
@@ -109,7 +126,14 @@ export default function SpinPicker({ pool, mode = "flow", t, theme, feel, narrow
 
   const [viewW, setViewW] = useState(1000);
   const [viewH, setViewH] = useState(600);
-  const [reel, setReel] = useState(() => randomSlots(pool, REEL_LEN, null));
+  const poolIndex = useMemo(() => new Map(pool.map((a, i) => [a, i])), [pool]);
+  // Start on the record the main view is focused on, with its sorted neighbours around it
+  const [reel, setReel] = useState(() => {
+    if (pool.length === 0) return [];
+    const start = startAlbum && pool.includes(startAlbum) ? pool.indexOf(startAlbum) : Math.floor(Math.random() * pool.length);
+    return Array.from({ length: REEL_LEN }, (_, i) => slot(pool[mod(start + i - CENTER, pool.length)]));
+  });
+  const sortLabelRef = useRef(null);
   const [winIdx, setWinIdx] = useState(CENTER);
   const [phase, setPhase] = useState("idle"); // idle | dragging | prepare | spinning | landed
   const [spinId, setSpinId] = useState(0);
@@ -190,8 +214,17 @@ export default function SpinPicker({ pool, mode = "flow", t, theme, feel, narrow
     if (idx !== lastTickRef.current) {
       lastTickRef.current = idx;
       passTick();
+      updateSortLabel(idx);
     }
   }
+
+  function updateSortLabel(idx) {
+    const el = sortLabelRef.current;
+    const a = reelRef.current[idx]?.album;
+    if (el && a) el.textContent = sortKey(a, sortRef.current, t.date_locale);
+  }
+  const sortRef = useRef(sort);
+  sortRef.current = sort;
 
   function passTick() {
     if (!mutedRef.current) tick();
@@ -223,6 +256,7 @@ export default function SpinPicker({ pool, mode = "flow", t, theme, feel, narrow
   useLayoutEffect(() => {
     lastTickRef.current = Math.round(pRef.current); // no tick from a re-layout
     layout();
+    updateSortLabel(Math.round(pRef.current));
   }, [reel, mode, size, viewW]);
 
   // dir: 1 = reel moves left (finger swiped left), -1 = right.
@@ -239,17 +273,16 @@ export default function SpinPicker({ pool, mode = "flow", t, theme, feel, narrow
     const c = Math.round(pRef.current);
     const frac = pRef.current - c;
     const keep = reel.slice(c - PAD, c + PAD + 1);
-    const left = randomSlots(pool, CENTER - PAD, null);
-    const right = randomSlots(pool, CENTER - PAD, keep[keep.length - 1].album);
-    const next = [...left, ...keep, ...right];
     const w = CENTER + dir * dist;
-    next[w] = slot(winner);
-    if (pool.length > 1) {
-      // keep neighbours of the winner distinct from it, for a clean landing
-      [w - 1, w + 1].forEach((i) => {
-        if (next[i].album === winner) next[i] = slot(rand(pool.filter((a) => a !== winner)));
-      });
-    }
+    // Everything outside the kept slots is the sorted collection, positioned so
+    // the winner lands at w: the last stretch before landing runs in sort order.
+    const wi = poolIndex.get(winner) ?? 0;
+    const n = pool.length;
+    const next = Array.from({ length: REEL_LEN }, (_, i) =>
+      i >= CENTER - PAD && i <= CENTER + PAD
+        ? keep[i - (CENTER - PAD)]
+        : slot(pool[mod(wi + i - w, n)])
+    );
     pRef.current = CENTER + frac;
     setReel(next);
     setWinIdx(w);
@@ -297,7 +330,8 @@ export default function SpinPicker({ pool, mode = "flow", t, theme, feel, narrow
       const j = Math.floor(Math.random() * (i + 1));
       [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
     }
-    setCells(shuffled.slice(-gridCount).map(slot));
+    // shown in the collection's sort order
+    setCells(shuffled.slice(-gridCount).sort((a, b) => poolIndex.get(a) - poolIndex.get(b)).map(slot));
     setHl(-1);
     if (phase === "landed") setPhase("idle");
   }, [isGrid, gridCount]);
@@ -310,7 +344,10 @@ export default function SpinPicker({ pool, mode = "flow", t, theme, feel, narrow
     let target = cells.findIndex((c) => c.album === winner);
     let nextCells = cells;
     if (target < 0) {
-      target = Math.floor(Math.random() * cells.length);
+      // put the winner where it belongs in the sort order (cells are sorted)
+      const wi = poolIndex.get(winner);
+      const k = cells.findIndex((c) => poolIndex.get(c.album) > wi);
+      target = k < 0 ? cells.length - 1 : k;
       nextCells = cells.map((c, i) => (i === target ? slot(winner) : c));
       setCells(nextCells);
     }
@@ -657,11 +694,22 @@ export default function SpinPicker({ pool, mode = "flow", t, theme, feel, narrow
               </div>
             </div>
           ) : (
-            <div style={{
-              fontFamily: "var(--mono)", fontSize: 11, letterSpacing: "0.18em",
-              color: theme.accent, textTransform: "uppercase", marginTop: 20,
-              animation: spinning ? "crate-pulse 1.2s ease-in-out infinite" : "none",
-            }}>{spinning ? t.spin_spinning : ""}</div>
+            <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 4, marginTop: isGrid ? 20 : 4 }}>
+              {!isGrid && (
+                <div ref={sortLabelRef} style={{
+                  fontFamily: feel.titleSerif ? "var(--display)" : "var(--ui)",
+                  fontSize: narrow ? 40 : 54, lineHeight: 1, fontWeight: feel.titleSerif ? 500 : 700,
+                  fontStyle: feel.titleSerif ? "italic" : "normal",
+                  color: theme.accent, minHeight: narrow ? 40 : 54,
+                  fontVariantNumeric: "tabular-nums",
+                }} />
+              )}
+              <div style={{
+                fontFamily: "var(--mono)", fontSize: 11, letterSpacing: "0.18em",
+                color: theme.accent, textTransform: "uppercase",
+                animation: spinning ? "crate-pulse 1.2s ease-in-out infinite" : "none",
+              }}>{spinning ? `${t.spin_spinning}${t["sort_" + sort] ? " · " + t["sort_" + sort] : ""}` : ""}</div>
+            </div>
           )}
         </div>
       </div>
