@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { API } from "./api";
 import { imgUrl } from "./imgUrl";
-import { cleanArtistName, parseDuration, computeTimestamps } from "./trackUtils";
+import { cleanArtistName, parseDuration } from "./trackUtils";
 import { DIRECTIONS, TYPE_PAIRINGS, I18N } from "./themes";
 import SpinPicker, { DiceIcon } from "./SpinPicker";
 
@@ -969,6 +969,151 @@ const CommentsSection = ({ releaseId, token, t, theme }) => {
   );
 };
 
+// ─── Scrobble timing ──────────────────────────────────────────────────────
+// Scrobbles are sent as a "plan": each track with the time it started. The
+// server sends what has already been played and queues the rest until due.
+
+const newSession = () =>
+  (window.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`);
+
+function planTracks(album, tracks, startSec) {
+  let ts = Math.round(startSec);
+  return tracks.map((tr) => {
+    const duration = parseDuration(tr.dur || "");
+    const o = { artist: album.artist, track: tr.title, album: album.title, duration, timestamp: ts };
+    ts += duration;
+    return o;
+  });
+}
+
+async function postPlan(token, session, payload) {
+  const res = await fetch(API + "/lastfm/scrobblePlan", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+    body: JSON.stringify({ session, tracks: payload }),
+  });
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.status);
+  return res.json();
+}
+
+function cancelPlan(token, session) {
+  if (!session) return Promise.resolve();
+  return fetch(API + `/lastfm/scrobblePlan/${encodeURIComponent(session)}`, {
+    method: "DELETE", headers: { Authorization: "Bearer " + token },
+  }).catch(() => {});
+}
+
+const fmtClock = (sec, locale) =>
+  new Date(sec * 1000).toLocaleTimeString(locale || "en-GB", { hour: "2-digit", minute: "2-digit" });
+
+const ScrobbleChooser = ({ plan, t, theme, feel, onChoose, onCancel }) => {
+  const total = plan.tracks.reduce((s, tr) => s + parseDuration(tr.dur || ""), 0);
+  const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
+  useEffect(() => { const id = setInterval(() => setNow(Math.floor(Date.now() / 1000)), 15000); return () => clearInterval(id); }, []);
+  const [custom, setCustom] = useState(false);
+  const [time, setTime] = useState(() => {
+    const d = new Date((Math.floor(Date.now() / 1000) - total - 15 * 60) * 1000);
+    return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  });
+  const loc = t.date_locale;
+  const last = localStorage.getItem("crate.scrobble.when");
+
+  // "HH:MM" today; a time later than now means yesterday
+  const customStart = (() => {
+    const [h, m] = time.split(":").map(Number);
+    if (!Number.isFinite(h) || !Number.isFinite(m)) return null;
+    const d = new Date(); d.setHours(h, m, 0, 0);
+    let sec = Math.floor(d.getTime() / 1000);
+    if (sec > now + 60) sec -= 86400;
+    return sec;
+  })();
+
+  const Option = ({ id, icon, title, sub, start }) => (
+    <button onClick={() => onChoose(start, id)} style={{
+      display: "grid", gridTemplateColumns: "36px 1fr", gap: 14, alignItems: "center",
+      width: "100%", textAlign: "left", padding: "14px 16px", cursor: "pointer",
+      background: last === id ? theme.surface2 : theme.surface,
+      border: `0.5px solid ${last === id ? theme.accent : theme.hairlineStrong}`,
+      color: theme.ink, borderRadius: 4,
+    }}>
+      <div style={{
+        width: 36, height: 36, borderRadius: "50%", background: theme.accent, color: theme.accentInk,
+        display: "flex", alignItems: "center", justifyContent: "center",
+      }}>{icon}</div>
+      <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
+        <div style={{ fontFamily: "var(--ui)", fontSize: 15, fontWeight: 600 }}>{title}</div>
+        <div style={{ fontFamily: "var(--ui)", fontSize: 12.5, color: theme.inkMuted }}>{sub}</div>
+        <div style={{ fontFamily: "var(--mono)", fontSize: 11, color: theme.accent, letterSpacing: "0.06em" }}>
+          {fmtClock(start, loc)} → {fmtClock(start + total, loc)}
+        </div>
+      </div>
+    </button>
+  );
+
+  return (
+    <div onClick={(e) => { if (e.target === e.currentTarget) onCancel(); }} style={{
+      position: "absolute", inset: 0, zIndex: 30, background: "rgba(0,0,0,0.55)",
+      display: "flex", alignItems: "center", justifyContent: "center", padding: 16,
+      animation: "crate-fadein 160ms ease-out",
+    }}>
+      <div style={{
+        width: "100%", maxWidth: 420, background: theme.bg,
+        border: `0.5px solid ${theme.hairlineStrong}`, boxShadow: "0 30px 60px rgba(0,0,0,0.6)",
+        padding: 20, display: "flex", flexDirection: "column", gap: 10,
+        animation: "crate-slideup 220ms cubic-bezier(.2,.7,.2,1)",
+      }}>
+        <div style={{
+          fontFamily: feel.titleSerif ? "var(--display)" : "var(--ui)",
+          fontSize: feel.titleSerif ? 26 : 20, fontWeight: feel.titleSerif ? 500 : 600,
+          fontStyle: feel.titleSerif ? "italic" : "normal", color: theme.ink,
+        }}>{t.scrobble_when}</div>
+        <div style={{
+          fontFamily: "var(--mono)", fontSize: 10.5, letterSpacing: "0.08em", textTransform: "uppercase",
+          color: theme.inkMuted, marginBottom: 6,
+        }}>{plan.label} · {plan.tracks.length} {t.track_count} · {Math.round(total / 60)} min</div>
+
+        <Option id="now" start={now} title={t.scrobble_start_now} sub={t.scrobble_start_now_sub}
+          icon={<PlayIcon size={12} color={theme.accentInk} />} />
+        <Option id="finished" start={now - total} title={t.scrobble_just_finished} sub={t.scrobble_just_finished_sub}
+          icon={<svg width="14" height="14" viewBox="0 0 14 14" fill="none"><polyline points="2,7.5 5.5,11 12,3.5" stroke={theme.accentInk} strokeWidth="1.8" /></svg>} />
+
+        {!custom ? (
+          <button onClick={() => setCustom(true)} style={{
+            background: "transparent", border: 0, padding: "6px 0", cursor: "pointer", alignSelf: "flex-start",
+            color: theme.inkMuted, fontFamily: "var(--mono)", fontSize: 10.5, letterSpacing: "0.10em", textTransform: "uppercase",
+          }}>+ {t.scrobble_custom}</button>
+        ) : (
+          <div style={{
+            display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap",
+            padding: "12px 14px", border: `0.5px solid ${theme.hairlineStrong}`, borderRadius: 4,
+          }}>
+            <span style={{ fontFamily: "var(--ui)", fontSize: 14, color: theme.ink }}>{t.scrobble_started_at}</span>
+            <input type="time" value={time} onChange={(e) => setTime(e.target.value)} style={{
+              background: theme.surface, color: theme.ink, border: `0.5px solid ${theme.hairline}`,
+              padding: "6px 8px", fontFamily: "var(--mono)", fontSize: 14, colorScheme: "dark light",
+            }} />
+            {customStart != null && (
+              <span style={{ fontFamily: "var(--mono)", fontSize: 11, color: theme.accent }}>
+                → {fmtClock(customStart + total, loc)}{customStart < now - 43200 ? ` (${t.yesterday})` : ""}
+              </span>
+            )}
+            <div style={{ flex: 1 }} />
+            <button disabled={customStart == null} onClick={() => onChoose(customStart, "custom")} style={{
+              padding: "8px 14px", background: theme.accent, color: theme.accentInk, border: 0, cursor: "pointer",
+              fontFamily: "var(--ui)", fontSize: 13, fontWeight: 600,
+            }}>{t.scrobble_go}</button>
+          </div>
+        )}
+
+        <button onClick={onCancel} style={{
+          marginTop: 4, alignSelf: "center", background: "transparent", border: 0, cursor: "pointer",
+          color: theme.inkMuted, fontFamily: "var(--mono)", fontSize: 10.5, letterSpacing: "0.10em", textTransform: "uppercase",
+        }}>{t.cancel}</button>
+      </div>
+    </div>
+  );
+};
+
 // ─── RecordModal ──────────────────────────────────────────────────────────
 
 const Meta = ({ label, value, theme }) => (
@@ -1001,8 +1146,11 @@ const ImageNavButton = ({ side, onClick }) => (
   </button>
 );
 
-const RecordModal = ({ album: baseAlbum, token, t, theme, feel, onClose, onPlay, narrow }) => {
+const RecordModal = ({ album: baseAlbum, token, t, theme, feel, onClose, onPlay, onToast, narrow }) => {
   const [detail, setDetail] = useState(null);
+  const [plan, setPlan] = useState(null); // { tracks, label } while choosing when it was played
+  const planRef = useRef(null);
+  planRef.current = plan;
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [imgIdx, setImgIdx] = useState(0);
@@ -1010,7 +1158,10 @@ const RecordModal = ({ album: baseAlbum, token, t, theme, feel, onClose, onPlay,
   useEffect(() => { loadDetail(); }, [baseAlbum.releaseId]);
 
   useEffect(() => {
-    const onKey = (e) => { if (e.key === "Escape") onClose(); };
+    const onKey = (e) => {
+      if (e.key !== "Escape") return;
+      if (planRef.current) setPlan(null); else onClose();
+    };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
@@ -1082,31 +1233,35 @@ const RecordModal = ({ album: baseAlbum, token, t, theme, feel, onClose, onPlay,
     return Object.entries(groups);
   }, [detail]);
 
-  async function scrobbleAndPlay(sideTracks, startIdx) {
-    const artist = album.artist;
-    const albumTitle = album.title;
-    // Call scrobble API with timestamps
+  // Ask when it was played; from startIdx to the end of the given tracks
+  function scrobbleAndPlay(sideTracks, startIdx, label) {
+    setPlan({ tracks: sideTracks.slice(startIdx), label });
+  }
+
+  async function runPlan(startSec, choice) {
+    const { tracks } = plan;
+    setPlan(null);
+    try { localStorage.setItem("crate.scrobble.when", choice); } catch {}
+    const session = newSession();
+    const payload = planTracks(album, tracks, startSec);
+    let result;
     try {
-      const tracksForApi = sideTracks.map((t) => ({
-        ...t,
-        duration: t.dur,
-      }));
-      const withTs = computeTimestamps(tracksForApi);
-      await fetch(API + "/lastfm/scrobble", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
-        body: JSON.stringify({
-          tracks: withTs.map((tr) => ({
-            artist,
-            track: tr.title,
-            album: albumTitle,
-            duration: parseDuration(tr.dur || ""),
-            timestamp: tr.timestamp,
-          })),
-        }),
-      });
-    } catch {}
-    onPlay({ album, sideTracks, startIdx });
+      result = await postPlan(token, session, payload);
+    } catch {
+      onToast?.(t.scrobble_failed);
+      return;
+    }
+    // Still playing? Show the player at the right track and position
+    const now = Date.now() / 1000;
+    const end = payload.length ? payload[payload.length - 1].timestamp + payload[payload.length - 1].duration : 0;
+    if (now < end) {
+      let idx = payload.findIndex((p) => now < p.timestamp + p.duration);
+      const elapsed = Math.max(0, Math.floor(now - payload[idx].timestamp));
+      onPlay({ album, sideTracks: tracks, startIdx: idx, elapsed, session });
+      onToast?.(result.sent > 0 ? `${result.sent} ${t.scrobble_sent} · ${t.scrobble_live}` : t.scrobble_start_now_sub);
+    } else {
+      onToast?.(`${result.sent} ${t.scrobble_sent}`);
+    }
   }
 
   return (
@@ -1212,7 +1367,7 @@ const RecordModal = ({ album: baseAlbum, token, t, theme, feel, onClose, onPlay,
               </div>
             )}
             {detail?.tracks?.length > 0 && (
-              <button onClick={() => scrobbleAndPlay(detail.tracks, 0)} style={{
+              <button onClick={() => scrobbleAndPlay(detail.tracks, 0, album.title)} style={{
                 width: narrow ? "auto" : "100%", padding: "12px 16px",
                 background: theme.accent, color: theme.accentInk,
                 border: 0, cursor: "pointer",
@@ -1414,7 +1569,7 @@ const RecordModal = ({ album: baseAlbum, token, t, theme, feel, onClose, onPlay,
                           fontFamily: "var(--mono)", fontSize: 13, letterSpacing: "0.14em",
                           color: theme.ink, textTransform: "uppercase", fontWeight: 600,
                         }}>{t.side} {side}</div>
-                        <button onClick={() => scrobbleAndPlay(tracks, 0)} style={{
+                        <button onClick={() => scrobbleAndPlay(tracks, 0, side === "?" ? album.title : `${t.side} ${side}`)} style={{
                           background: "transparent", border: `0.5px solid ${theme.hairline}`,
                           color: theme.inkMuted, padding: "4px 10px",
                           fontFamily: "var(--mono)", fontSize: 11, letterSpacing: "0.10em",
@@ -1436,7 +1591,7 @@ const RecordModal = ({ album: baseAlbum, token, t, theme, feel, onClose, onPlay,
                             }}
                             onMouseEnter={(e) => { e.currentTarget.style.background = theme.surface2; }}
                             onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
-                            onClick={() => scrobbleAndPlay(tracks, i)}
+                            onClick={() => scrobbleAndPlay(tracks, i, side === "?" ? (i === 0 ? album.title : `${tr.pos} → ${album.title}`) : i === 0 ? `${t.side} ${side}` : `${tr.pos} → ${t.side} ${side}`)}
                           >
                             <span style={{ fontFamily: "var(--mono)", fontSize: 12, color: theme.inkDim, letterSpacing: "0.05em" }}>{tr.pos}</span>
                             <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
@@ -1502,6 +1657,11 @@ const RecordModal = ({ album: baseAlbum, token, t, theme, feel, onClose, onPlay,
           )}
         </div>
       </div>
+
+      {plan && (
+        <ScrobbleChooser plan={plan} t={t} theme={theme} feel={feel}
+          onChoose={runPlan} onCancel={() => setPlan(null)} />
+      )}
     </div>
   );
 };
@@ -1519,12 +1679,30 @@ const CtrlBtn = ({ children, onClick, theme, accent }) => (
 );
 
 const NowPlayingBar = ({ playing, token, t, theme, feel, npStyle, onClose }) => {
-  const { album, sideTracks, startIdx } = playing;
+  const { album, sideTracks, startIdx, session } = playing;
   const [trackIdx, setTrackIdx] = useState(startIdx);
   const [paused, setPaused] = useState(false);
-  const [elapsed, setElapsed] = useState(0);
+  const [elapsed, setElapsed] = useState(playing.elapsed || 0);
 
-  useEffect(() => { setTrackIdx(startIdx); setElapsed(0); }, [album.id, startIdx]);
+  useEffect(() => { setTrackIdx(startIdx); setElapsed(playing.elapsed || 0); setPaused(false); }, [album.id, startIdx, session]);
+
+  // Keep the server's scrobble queue in step with what the player does:
+  // pausing cancels what's pending, resuming / skipping re-plans from here.
+  function replan(idx, el) {
+    cancelPlan(token, session).then(() => {
+      const start = Date.now() / 1000 - el;
+      const payload = planTracks(album, sideTracks.slice(idx), start);
+      if (payload.length) postPlan(token, session, payload).catch(() => {});
+    });
+  }
+  function jump(i) {
+    setTrackIdx(i); setElapsed(0); setPaused(false);
+    replan(i, 0);
+  }
+  function togglePause() {
+    if (paused) { setPaused(false); replan(trackIdx, elapsed); }
+    else { setPaused(true); cancelPlan(token, session); }
+  }
 
   const current = sideTracks[trackIdx];
   const total = parseDuration(current?.dur || "");
@@ -1564,15 +1742,15 @@ const NowPlayingBar = ({ playing, token, t, theme, feel, npStyle, onClose }) => 
 
   if (npStyle === "expanded") {
     return <NowPlayingExpanded playing={playing} current={current} trackIdx={trackIdx}
-      setTrackIdx={setTrackIdx} elapsed={elapsed} setElapsed={setElapsed}
-      total={total} progress={progress} paused={paused} setPaused={setPaused}
+      jump={jump} togglePause={togglePause} elapsed={elapsed}
+      total={total} progress={progress} paused={paused}
       t={t} theme={theme} feel={feel} onClose={onClose} />;
   }
 
   if (npStyle === "side") {
     return <NowPlayingSide playing={playing} current={current} trackIdx={trackIdx}
-      setTrackIdx={setTrackIdx} elapsed={elapsed} setElapsed={setElapsed}
-      total={total} progress={progress} paused={paused} setPaused={setPaused}
+      jump={jump} togglePause={togglePause} elapsed={elapsed}
+      total={total} progress={progress} paused={paused}
       t={t} theme={theme} feel={feel} onClose={onClose} />;
   }
 
@@ -1607,12 +1785,12 @@ const NowPlayingBar = ({ playing, token, t, theme, feel, npStyle, onClose }) => 
       </div>
 
       <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-        <CtrlBtn theme={theme} onClick={() => { setTrackIdx(Math.max(0, trackIdx - 1)); setElapsed(0); }}>
+        <CtrlBtn theme={theme} onClick={() => jump(Math.max(0, trackIdx - 1))}>
           <svg width="10" height="10" viewBox="0 0 10 10" fill="currentColor">
             <polygon points="8,1 8,9 3,5" /><rect x="1" y="1" width="1" height="8" />
           </svg>
         </CtrlBtn>
-        <CtrlBtn theme={theme} accent onClick={() => setPaused(!paused)}>
+        <CtrlBtn theme={theme} accent onClick={togglePause}>
           {paused
             ? <PlayIcon size={10} color={theme.accentInk} />
             : <svg width="9" height="10" viewBox="0 0 9 10" fill={theme.accentInk}>
@@ -1621,7 +1799,7 @@ const NowPlayingBar = ({ playing, token, t, theme, feel, npStyle, onClose }) => 
           }
         </CtrlBtn>
         <CtrlBtn theme={theme} onClick={() => {
-          if (trackIdx + 1 < sideTracks.length) { setTrackIdx(trackIdx + 1); setElapsed(0); }
+          if (trackIdx + 1 < sideTracks.length) jump(trackIdx + 1);
         }}>
           <svg width="10" height="10" viewBox="0 0 10 10" fill="currentColor">
             <polygon points="2,1 2,9 7,5" /><rect x="8" y="1" width="1" height="8" />
@@ -1647,7 +1825,7 @@ const NowPlayingBar = ({ playing, token, t, theme, feel, npStyle, onClose }) => 
   );
 };
 
-const NowPlayingExpanded = ({ playing, current, trackIdx, setTrackIdx, elapsed, setElapsed, total, progress, paused, setPaused, t, theme, feel, onClose }) => {
+const NowPlayingExpanded = ({ playing, current, trackIdx, jump, togglePause, elapsed, total, progress, paused, t, theme, feel, onClose }) => {
   const { album, sideTracks } = playing;
   const [showSleeve, setShowSleeve] = useState(false);
   useEffect(() => { setShowSleeve(false); }, [album.id]);
@@ -1740,10 +1918,10 @@ const NowPlayingExpanded = ({ playing, current, trackIdx, setTrackIdx, elapsed, 
           </div>
 
           <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 14 }}>
-            <CtrlBtn theme={theme} onClick={() => { setTrackIdx(Math.max(0, trackIdx - 1)); setElapsed(0); }}>
+            <CtrlBtn theme={theme} onClick={() => jump(Math.max(0, trackIdx - 1))}>
               <svg width="11" height="11" viewBox="0 0 10 10" fill="currentColor"><polygon points="8,1 8,9 3,5" /><rect x="1" y="1" width="1" height="8" /></svg>
             </CtrlBtn>
-            <button onClick={() => setPaused(!paused)} style={{
+            <button onClick={togglePause} style={{
               width: 56, height: 56, borderRadius: "50%",
               background: theme.accent, color: theme.accentInk,
               border: 0, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center",
@@ -1756,7 +1934,7 @@ const NowPlayingExpanded = ({ playing, current, trackIdx, setTrackIdx, elapsed, 
               }
             </button>
             <CtrlBtn theme={theme} onClick={() => {
-              if (trackIdx + 1 < sideTracks.length) { setTrackIdx(trackIdx + 1); setElapsed(0); }
+              if (trackIdx + 1 < sideTracks.length) jump(trackIdx + 1);
             }}>
               <svg width="11" height="11" viewBox="0 0 10 10" fill="currentColor"><polygon points="2,1 2,9 7,5" /><rect x="8" y="1" width="1" height="8" /></svg>
             </CtrlBtn>
@@ -1764,7 +1942,7 @@ const NowPlayingExpanded = ({ playing, current, trackIdx, setTrackIdx, elapsed, 
 
           <div style={{ padding: "12px 0", borderTop: `0.5px solid ${theme.hairline}`, maxHeight: 130, overflow: "auto" }}>
             {sideTracks.map((tr, i) => (
-              <div key={i} onClick={() => { setTrackIdx(i); setElapsed(0); }} style={{
+              <div key={i} onClick={() => jump(i)} style={{
                 display: "flex", gap: 10, padding: "5px 0", cursor: "pointer",
                 color: i === trackIdx ? theme.accent : theme.inkMuted,
                 fontSize: 12, fontFamily: "var(--ui)",
@@ -1781,7 +1959,7 @@ const NowPlayingExpanded = ({ playing, current, trackIdx, setTrackIdx, elapsed, 
   );
 };
 
-const NowPlayingSide = ({ playing, current, trackIdx, setTrackIdx, elapsed, setElapsed, total, progress, paused, setPaused, t, theme, feel, onClose }) => {
+const NowPlayingSide = ({ playing, current, trackIdx, jump, togglePause, elapsed, total, progress, paused, t, theme, feel, onClose }) => {
   const { album, sideTracks } = playing;
   if (!current) return null;
   return (
@@ -1834,10 +2012,10 @@ const NowPlayingSide = ({ playing, current, trackIdx, setTrackIdx, elapsed, setE
           <span>{fmtDur(total)}</span>
         </div>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 10 }}>
-          <CtrlBtn theme={theme} onClick={() => { setTrackIdx(Math.max(0, trackIdx - 1)); setElapsed(0); }}>
+          <CtrlBtn theme={theme} onClick={() => jump(Math.max(0, trackIdx - 1))}>
             <svg width="10" height="10" viewBox="0 0 10 10" fill="currentColor"><polygon points="8,1 8,9 3,5" /><rect x="1" y="1" width="1" height="8" /></svg>
           </CtrlBtn>
-          <button onClick={() => setPaused(!paused)} style={{
+          <button onClick={togglePause} style={{
             width: 44, height: 44, borderRadius: "50%",
             background: theme.accent, border: 0, cursor: "pointer",
             display: "flex", alignItems: "center", justifyContent: "center",
@@ -1850,7 +2028,7 @@ const NowPlayingSide = ({ playing, current, trackIdx, setTrackIdx, elapsed, setE
             }
           </button>
           <CtrlBtn theme={theme} onClick={() => {
-            if (trackIdx + 1 < sideTracks.length) { setTrackIdx(trackIdx + 1); setElapsed(0); }
+            if (trackIdx + 1 < sideTracks.length) jump(trackIdx + 1);
           }}>
             <svg width="10" height="10" viewBox="0 0 10 10" fill="currentColor"><polygon points="2,1 2,9 7,5" /><rect x="8" y="1" width="1" height="8" /></svg>
           </CtrlBtn>
@@ -1858,7 +2036,7 @@ const NowPlayingSide = ({ playing, current, trackIdx, setTrackIdx, elapsed, setE
       </div>
       <div style={{ flex: 1, overflow: "auto", padding: "0 18px 18px" }}>
         {sideTracks.map((tr, i) => (
-          <div key={i} onClick={() => { setTrackIdx(i); setElapsed(0); }} style={{
+          <div key={i} onClick={() => jump(i)} style={{
             display: "flex", gap: 8, padding: "6px 0", cursor: "pointer",
             borderTop: i > 0 ? `0.5px solid ${theme.hairline}` : "none",
             color: i === trackIdx ? theme.accent : theme.ink,
@@ -1905,6 +2083,14 @@ export default function Collection({ token, prefs, onOpenSettings, onLogout }) {
   const [open, setOpen] = useState(null);
   const [playing, setPlaying] = useState(null);
   const [spinOpen, setSpinOpen] = useState(false);
+  const [toast, setToast] = useState(null);
+  const toastTimer = useRef(null);
+  const showToast = (msg) => {
+    setToast(msg);
+    clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 3500);
+  };
+  const sessionRef = useRef(null);
   const [width, setWidth] = useState(1280);
   const rootRef = useRef(null);
   const pollRef = useRef(null);
@@ -2073,7 +2259,13 @@ export default function Collection({ token, prefs, onOpenSettings, onLogout }) {
           t={t} theme={theme} feel={feel}
           narrow={narrow}
           onClose={() => setOpen(null)}
-          onPlay={(p) => { setPlaying(p); setOpen(null); }}
+          onToast={showToast}
+          onPlay={(p) => {
+            // A new record replaces whatever was still queued from the last one
+            if (sessionRef.current && sessionRef.current !== p.session) cancelPlan(token, sessionRef.current);
+            sessionRef.current = p.session;
+            setPlaying(p); setOpen(null);
+          }}
         />
       )}
 
@@ -2084,6 +2276,16 @@ export default function Collection({ token, prefs, onOpenSettings, onLogout }) {
           npStyle={effectiveNpStyle}
           onClose={() => setPlaying(null)}
         />
+      )}
+
+      {toast && (
+        <div style={{
+          position: "absolute", left: "50%", bottom: playing ? 84 : 24, transform: "translateX(-50%)",
+          zIndex: 700, padding: "10px 16px", maxWidth: "90%",
+          background: theme.ink, color: theme.bg, borderRadius: 4,
+          fontFamily: "var(--ui)", fontSize: 13, fontWeight: 500,
+          boxShadow: "0 10px 30px rgba(0,0,0,0.4)", animation: "crate-slideup 200ms ease-out",
+        }}>{toast}</div>
       )}
 
       {/* Film grain overlay */}

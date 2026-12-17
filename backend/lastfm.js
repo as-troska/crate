@@ -110,6 +110,112 @@ async function scrobble(req, res) {
     res.json({ ok: true, response: await result.text() });
 }
 
+// ── Planned scrobbles ────────────────────────────────────────────────────────
+// The client sends a listening session: tracks with the time each started.
+// Tracks already played far enough are scrobbled at once; the rest are queued
+// and sent by the worker below when due. Last.fm rejects future timestamps,
+// so "I'm starting the record now" has to be handled this way.
+
+// Last.fm: a track counts once it has played for half its length or 4 minutes
+const dueAt = (t) => t.timestamp + Math.min(Math.ceil((t.duration || 210) / 2), 240);
+
+async function sendScrobbles(userId, tracks) {
+    const creds = db.prepare("SELECT lastfm_session_key FROM user_credentials WHERE user_id = ?").get(userId);
+    if (!creds?.lastfm_session_key) throw new Error("Not authorized with Last.fm");
+    // track.scrobble takes at most 50 per request
+    for (let start = 0; start < tracks.length; start += 50) {
+        const batch = tracks.slice(start, start + 50);
+        const params = { api_key: apiKey, method: "track.scrobble", sk: creds.lastfm_session_key };
+        batch.forEach((t, i) => {
+            params[`artist[${i}]`] = String(t.artist).slice(0, 500);
+            params[`track[${i}]`] = String(t.track).slice(0, 500);
+            params[`timestamp[${i}]`] = String(t.timestamp);
+            if (t.album) params[`album[${i}]`] = String(t.album).slice(0, 500);
+            if (t.duration) params[`duration[${i}]`] = String(t.duration);
+        });
+        params.api_sig = makeSignature(params);
+        const result = await fetch("http://ws.audioscrobbler.com/2.0/", {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: new URLSearchParams(params)
+        });
+        // Last.fm can answer 200 with <lfm status="failed">
+        const text = await result.text();
+        if (!result.ok || text.includes('status="failed"')) throw new Error(`Last.fm ${result.status}: ${text.slice(0, 300)}`);
+    }
+}
+
+function cleanTrack(t) {
+    return {
+        artist: String(t.artist || "").slice(0, 500),
+        track: String(t.track || "").slice(0, 500),
+        album: t.album ? String(t.album).slice(0, 500) : null,
+        duration: Number.isFinite(+t.duration) && +t.duration > 0 ? Math.round(+t.duration) : null,
+        timestamp: Math.round(+t.timestamp),
+    };
+}
+
+async function scrobblePlan(req, res) {
+    const { session, tracks } = req.body;
+    if (typeof session !== "string" || !session || session.length > 100) {
+        return res.status(400).json({ error: "session required" });
+    }
+    if (!Array.isArray(tracks) || tracks.length === 0 || tracks.length > 200) {
+        return res.status(400).json({ error: "tracks must be a non-empty array" });
+    }
+    const list = tracks.map(cleanTrack).filter(t => t.artist && t.track && Number.isFinite(t.timestamp));
+    const now = Math.floor(Date.now() / 1000);
+    const ready = list.filter(t => dueAt(t) <= now);
+    const later = list.filter(t => dueAt(t) > now);
+
+    try {
+        if (ready.length) await sendScrobbles(req.userId, ready);
+    } catch (e) {
+        return res.status(502).json({ error: e.message });
+    }
+    const insert = db.prepare(`INSERT INTO scrobble_queue
+        (user_id, session, artist, track, album, duration, timestamp, due_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+    db.transaction(() => {
+        later.forEach(t => insert.run(req.userId, session, t.artist, t.track, t.album, t.duration, t.timestamp, dueAt(t)));
+    })();
+    res.json({ ok: true, sent: ready.length, queued: later.length });
+}
+
+// Cancel what is still queued for a session (stopped, paused, or skipped)
+function cancelPlan(req, res) {
+    const r = db.prepare("DELETE FROM scrobble_queue WHERE user_id = ? AND session = ?").run(req.userId, String(req.params.session));
+    res.json({ ok: true, cancelled: r.changes });
+}
+
+let workerBusy = false;
+async function runQueue() {
+    if (workerBusy) return;
+    workerBusy = true;
+    try {
+        const now = Math.floor(Date.now() / 1000);
+        const due = db.prepare("SELECT * FROM scrobble_queue WHERE due_at <= ? ORDER BY timestamp").all(now);
+        const byUser = new Map();
+        due.forEach(r => { if (!byUser.has(r.user_id)) byUser.set(r.user_id, []); byUser.get(r.user_id).push(r); });
+        for (const [userId, rows] of byUser) {
+            try {
+                await sendScrobbles(userId, rows);
+            } catch (e) {
+                console.error(`Queued scrobble failed for user ${userId}:`, e.message);
+                // Give up on entries older than a day; otherwise retry next round
+                const stale = rows.filter(r => now - r.due_at > 86400);
+                if (!stale.length) continue;
+                rows.length = 0; rows.push(...stale);
+            }
+            const del = db.prepare("DELETE FROM scrobble_queue WHERE id = ?");
+            db.transaction(() => rows.forEach(r => del.run(r.id)))();
+        }
+    } finally {
+        workerBusy = false;
+    }
+}
+setInterval(() => { runQueue().catch(e => console.error("Scrobble queue:", e.message)); }, 15_000);
+
 async function updateNowPlaying(req, res) {
     const { artist, track, album, duration } = req.body;
     if (!artist || !track) return res.status(400).json({ error: "artist and track required" });
@@ -143,3 +249,5 @@ exports.authorize = authorize;
 exports.checkAuthorized = checkAuthorized;
 exports.scrobble = scrobble;
 exports.updateNowPlaying = updateNowPlaying;
+exports.scrobblePlan = scrobblePlan;
+exports.cancelPlan = cancelPlan;

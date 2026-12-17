@@ -2,6 +2,7 @@
 -- Run from the backend/ directory:
 --   sqlite3 user.db < CREATESCRIPT.sql
 
+DROP TABLE IF EXISTS scrobble_queue;
 DROP TABLE IF EXISTS api_cache;
 DROP TABLE IF EXISTS releases;
 DROP TABLE IF EXISTS collection_folders;
@@ -71,3 +72,17 @@ CREATE TABLE api_cache (
     data       TEXT    NOT NULL,
     fetched_at INTEGER NOT NULL
 );
+
+-- Scrobbles planned for tracks not yet played far enough; sent when due.
+CREATE TABLE scrobble_queue (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL,
+    session    TEXT    NOT NULL,
+    artist     TEXT    NOT NULL,
+    track      TEXT    NOT NULL,
+    album      TEXT,
+    duration   INTEGER,
+    timestamp  INTEGER NOT NULL,
+    due_at     INTEGER NOT NULL
+);
+CREATE INDEX scrobble_queue_due ON scrobble_queue (due_at);

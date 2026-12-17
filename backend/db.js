@@ -22,6 +22,22 @@ db.exec(`
         fetched_at INTEGER NOT NULL
     )
 `);
+// Scrobbles planned for tracks that are still playing / not yet played.
+// Sent by a worker once each is due (half the track or 4 minutes, per Last.fm).
+db.exec(`
+    CREATE TABLE IF NOT EXISTS scrobble_queue (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id    INTEGER NOT NULL,
+        session    TEXT    NOT NULL,
+        artist     TEXT    NOT NULL,
+        track      TEXT    NOT NULL,
+        album      TEXT,
+        duration   INTEGER,
+        timestamp  INTEGER NOT NULL,
+        due_at     INTEGER NOT NULL
+    )
+`);
+db.exec("CREATE INDEX IF NOT EXISTS scrobble_queue_due ON scrobble_queue (due_at)");
 const collectionCols = db.prepare("PRAGMA table_info(collections)").all().map(c => c.name);
 if (collectionCols.length > 0 && !collectionCols.includes("folder_id")) {
     db.exec("ALTER TABLE collections ADD COLUMN folder_id INTEGER");

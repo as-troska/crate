@@ -49,6 +49,8 @@ app.get("/lastfm/auth", lastfm.authorize);                // OAuth callback with
 app.get("/lastfm/checkAuthorized", auth.authMiddleware, lastfm.checkAuthorized);
 app.post("/lastfm/scrobble", auth.authMiddleware, lastfm.scrobble);
 app.post("/lastfm/nowPlaying", auth.authMiddleware, lastfm.updateNowPlaying);
+app.post("/lastfm/scrobblePlan", auth.authMiddleware, lastfm.scrobblePlan);
+app.delete("/lastfm/scrobblePlan/:session", auth.authMiddleware, lastfm.cancelPlan);
 
 // ── Image cache ───────────────────────────────────────────────────────────────
 app.get("/img", imgcache.serveImage);
