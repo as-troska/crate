@@ -278,6 +278,13 @@ const SegControl = ({ options, value, onChange, theme, feel, iconOnly = false })
               <rect x="7" y="7" width="4" height="4" stroke="currentColor" />
             </svg>
           )}
+          {opt.icon === "side" && (
+            <svg width="14" height="12" viewBox="0 0 14 12" fill="none">
+              <rect x="0.5" y="3" width="3.5" height="6" stroke="currentColor" />
+              <rect x="5" y="2" width="4" height="8" stroke="currentColor" />
+              <rect x="10" y="3" width="3.5" height="6" stroke="currentColor" />
+            </svg>
+          )}
           {opt.icon === "flip" && (
             <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
               <line x1="2" y1="2" x2="2" y2="10" stroke="currentColor" />
@@ -436,6 +443,7 @@ const Header = ({ t, theme, feel, count, view, setView, search, setSearch, sort,
       <SegControl
         options={[
           { v: "flip", l: t.view_flip, icon: "flip" },
+          { v: "side", l: t.view_side, icon: "side" },
           { v: "grid", l: t.view_grid, icon: "grid" },
         ]}
         value={view} onChange={setView} theme={theme} feel={feel} iconOnly
@@ -464,7 +472,7 @@ const NavArrow = ({ side, onClick, theme, disabled }) => (
   </button>
 );
 
-const FlipThrough = ({ albums, focused, setFocused, onOpen, theme, feel, density, t, reflection, narrow }) => {
+const FlipThrough = ({ albums, focused, setFocused, onOpen, theme, feel, density, t, reflection, narrow, flat = false }) => {
   const containerRef = useRef(null);
   const [containerHeight, setContainerHeight] = useState(700);
   const [containerWidth, setContainerWidth] = useState(1000);
@@ -482,8 +490,8 @@ const FlipThrough = ({ albums, focused, setFocused, onOpen, theme, feel, density
 
   // On mobile, leave room for the counter on top and the title strip below
   const sleeveSize = narrow
-    ? Math.max(120, Math.min(Math.round(containerHeight - 200), Math.round(containerWidth * 0.62), 320))
-    : Math.min(Math.round(containerHeight * 0.62), 680);
+    ? Math.max(120, Math.min(Math.round(containerHeight - 200), Math.round(containerWidth * (flat ? 0.56 : 0.62)), 320))
+    : Math.min(Math.round(containerHeight * (flat ? 0.52 : 0.62)), flat ? 520 : 680);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -583,13 +591,23 @@ const FlipThrough = ({ albums, focused, setFocused, onOpen, theme, feel, density
             const abs = Math.abs(offset);
             if (abs > 5) return null;
             const sign = Math.sign(offset);
-            // safeX: inner edge of neighbour aligns exactly with focused cover's edge
-            const rotRad = 55 * Math.PI / 180;
-            const safeX = Math.ceil((sleeveSize / 2) * (1 + Math.cos(rotRad)));
-            const x = abs === 0 ? 0 : sign * (safeX + (abs - 1) * Math.round(sleeveSize * 0.30));
-            const z = -abs * 70;
-            const rotY = abs === 0 ? 0 : -sign * 55;
-            const scale = abs === 0 ? 1 : Math.max(0.78, 0.94 - (abs - 1) * 0.04);
+            let x, z, rotY, scale;
+            if (flat) {
+              // Side by side: flat sleeves in a row, neighbours slightly smaller
+              const gap = Math.round(sleeveSize * 0.08);
+              scale = abs === 0 ? 1 : 0.82;
+              x = abs === 0 ? 0 : sign * (sleeveSize / 2 + gap + sleeveSize * scale / 2 + (abs - 1) * (sleeveSize * scale + gap));
+              z = 0;
+              rotY = 0;
+            } else {
+              // safeX: inner edge of neighbour aligns exactly with focused cover's edge
+              const rotRad = 55 * Math.PI / 180;
+              const safeX = Math.ceil((sleeveSize / 2) * (1 + Math.cos(rotRad)));
+              x = abs === 0 ? 0 : sign * (safeX + (abs - 1) * Math.round(sleeveSize * 0.30));
+              z = -abs * 70;
+              rotY = abs === 0 ? 0 : -sign * 55;
+              scale = abs === 0 ? 1 : Math.max(0.78, 0.94 - (abs - 1) * 0.04);
+            }
             return (
               <div
                 key={album.id}
@@ -606,7 +624,7 @@ const FlipThrough = ({ albums, focused, setFocused, onOpen, theme, feel, density
                     ? "transform 160ms ease-out, opacity 160ms"
                     : "transform 360ms cubic-bezier(.2,.7,.2,1), opacity 240ms",
                   cursor: "pointer",
-                  opacity: abs > 5 ? 0 : 1,
+                  opacity: abs > 5 ? 0 : flat && abs > 0 ? Math.max(0.35, 0.85 - (abs - 1) * 0.15) : 1,
                   zIndex: 100 - abs,
                   boxShadow: abs === 0
                     ? "0 30px 60px rgba(0,0,0,0.55), 0 4px 12px rgba(0,0,0,0.4)"
@@ -1860,7 +1878,11 @@ export default function Collection({ token, prefs, onOpenSettings, onLogout }) {
   const [folders, setFolders] = useState([]);
   const [folder, setFolderState] = useState(() => localStorage.getItem("crate.folder") || "all");
   const setFolder = (v) => { setFolderState(v); setFocused(0); localStorage.setItem("crate.folder", v); };
-  const [view, setView] = useState("flip");
+  const [view, setViewState] = useState(() => {
+    const v = localStorage.getItem("crate.view");
+    return ["flip", "side", "grid"].includes(v) ? v : "flip";
+  });
+  const setView = (v) => { setViewState(v); try { localStorage.setItem("crate.view", v); } catch {} };
   const [focused, setFocused] = useState(0);
   const [open, setOpen] = useState(null);
   const [playing, setPlaying] = useState(null);
@@ -1996,7 +2018,7 @@ export default function Collection({ token, prefs, onOpenSettings, onLogout }) {
           title={t.no_results_title}
           sub={t.no_results_sub}
         />
-      ) : view === "flip" ? (
+      ) : view === "flip" || view === "side" ? (
         <FlipThrough
           albums={albums}
           focused={Math.min(focused, albums.length - 1)}
@@ -2004,6 +2026,7 @@ export default function Collection({ token, prefs, onOpenSettings, onLogout }) {
           onOpen={setOpen}
           theme={theme} feel={feel} density={prefs.density}
           t={t} reflection={prefs.reflection} narrow={narrow}
+          flat={view === "side"}
         />
       ) : (
         <GridView albums={albums} onOpen={setOpen} theme={theme} feel={feel} density={prefs.density} />
@@ -2012,6 +2035,7 @@ export default function Collection({ token, prefs, onOpenSettings, onLogout }) {
       {spinOpen && (
         <SpinPicker
           pool={albums}
+          mode={view === "grid" ? "grid" : view === "side" ? "flat" : "flow"}
           t={t} theme={theme} feel={feel} narrow={narrow}
           onClose={() => setSpinOpen(false)}
           onOpen={(album) => {

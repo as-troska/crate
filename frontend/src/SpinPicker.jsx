@@ -92,11 +92,11 @@ const ReelSleeve = ({ album, size }) => {
 };
 // Coverflow geometry. Steeper than the main flip view for a more dramatic spin.
 const FLOW_ANGLE = 74;
-const STYLE_KEY = "crate.spin.style";
 
 const easeOut = (t) => 1 - Math.pow(1 - t, 4.5);
 
-export default function SpinPicker({ pool, t, theme, feel, narrow, onOpen, onClose }) {
+// mode follows the main view: "flow" (coverflow), "flat" (side by side) or "grid"
+export default function SpinPicker({ pool, mode = "flow", t, theme, feel, narrow, onOpen, onClose }) {
   const rootRef = useRef(null);
   const viewRef = useRef(null);
   const pointerRef = useRef(null);
@@ -115,7 +115,13 @@ export default function SpinPicker({ pool, t, theme, feel, narrow, onOpen, onClo
   const [spinId, setSpinId] = useState(0);
   const [spinMs, setSpinMs] = useState(5000);
   const [muted, setMuted] = useState(() => localStorage.getItem(MUTE_KEY) === "1");
-  const [mode, setMode] = useState(() => localStorage.getItem(STYLE_KEY) || "flow"); // flow | flat
+  // grid mode
+  const gridRef = useRef(null);
+  const timersRef = useRef([]);
+  const [gridBox, setGridBox] = useState({ w: 0, h: 0 });
+  const [cells, setCells] = useState([]);
+  const [hl, setHl] = useState(-1);
+  const isGrid = mode === "grid";
 
   const reduceMotion = typeof window !== "undefined"
     && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -223,6 +229,7 @@ export default function SpinPicker({ pool, t, theme, feel, narrow, onOpen, onClo
   // power: release velocity in px/ms; a harder flick travels further.
   function spin({ dir = 1, power = null } = {}) {
     if (phase === "spinning" || phase === "prepare" || pool.length === 0) return;
+    if (isGrid) { spinGrid(); return; }
     cancelAnimationFrame(animRef.current);
     const winner = pickWinner(pool);
     const dist = power == null
@@ -263,6 +270,82 @@ export default function SpinPicker({ pool, t, theme, feel, narrow, onOpen, onClo
   }, [spinId, phase]);
   const reelRef = useRef(reel);
   reelRef.current = reel;
+
+  // ── Grid mode: a highlight hops from sleeve to sleeve and settles on one ──
+  const gridGap = narrow ? 6 : 10;
+  const gridTarget = narrow ? 84 : 132;
+  const gridCols = Math.max(3, Math.floor((gridBox.w + gridGap) / (gridTarget + gridGap)));
+  const gridCell = Math.floor((gridBox.w - gridGap * (gridCols - 1)) / gridCols);
+  const gridRows = gridCell > 0 ? Math.max(2, Math.floor((gridBox.h + gridGap) / (gridCell + gridGap))) : 0;
+  const gridCount = Math.min(gridCols * gridRows, pool.length);
+
+  useEffect(() => {
+    if (!isGrid) return;
+    const el = gridRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(([e]) => setGridBox({ w: e.contentRect.width, h: e.contentRect.height }));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [isGrid]);
+
+  // (Re)fill the grid with distinct random records when its size changes
+  useEffect(() => {
+    if (!isGrid || gridCount <= 0 || phase === "spinning") return;
+    if (cells.length === gridCount) return;
+    const shuffled = [...pool];
+    for (let i = shuffled.length - 1; i > 0 && i >= shuffled.length - gridCount; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+    }
+    setCells(shuffled.slice(-gridCount).map(slot));
+    setHl(-1);
+    if (phase === "landed") setPhase("idle");
+  }, [isGrid, gridCount]);
+
+  useEffect(() => () => timersRef.current.forEach(clearTimeout), []);
+
+  function spinGrid() {
+    if (cells.length === 0) return;
+    const winner = pickWinner(pool);
+    let target = cells.findIndex((c) => c.album === winner);
+    let nextCells = cells;
+    if (target < 0) {
+      target = Math.floor(Math.random() * cells.length);
+      nextCells = cells.map((c, i) => (i === target ? slot(winner) : c));
+      setCells(nextCells);
+    }
+    // Random hop sequence that never repeats the last few cells, ending on the target
+    const hops = reduceMotion ? 4 : 24 + Math.floor(Math.random() * 8);
+    const seq = [];
+    let prev = hl;
+    for (let k = 0; k < hops - 1; k++) {
+      let idx;
+      let guard = 0;
+      do { idx = Math.floor(Math.random() * cells.length); guard++; }
+      while (guard < 20 && cells.length > 4 && (idx === prev || seq.slice(-3).includes(idx) || idx === target));
+      seq.push(idx);
+      prev = idx;
+    }
+    seq.push(target);
+
+    timersRef.current.forEach(clearTimeout);
+    timersRef.current = [];
+    setPhase("spinning");
+    setSpinId((n) => n + 1);
+    let at = 0;
+    seq.forEach((idx, k) => {
+      const x = (k + 1) / seq.length;
+      at += reduceMotion ? 150 : 45 + 430 * x * x * x;
+      timersRef.current.push(setTimeout(() => {
+        setHl(idx);
+        passTick();
+        if (k === seq.length - 1) {
+          setPhase("landed");
+          rememberWinner(nextCells[target].album.id);
+        }
+      }, at));
+    });
+  }
 
   // ── Drag / swipe the reel ──
   function onPointerDown(e) {
@@ -319,8 +402,14 @@ export default function SpinPicker({ pool, t, theme, feel, narrow, onOpen, onClo
   const spinRef = useRef(spin);
   spinRef.current = spin;
 
-  // Spin once on open
-  useEffect(() => { spin(); }, []);
+  // Spin once on open (grid mode waits until its cells exist)
+  const autoSpunRef = useRef(false);
+  useEffect(() => {
+    if (autoSpunRef.current) return;
+    if (isGrid && cells.length === 0) return;
+    autoSpunRef.current = true;
+    spin();
+  }, [cells.length]);
 
   // Keyboard: capture so the flip view behind doesn't react
   useEffect(() => {
@@ -330,7 +419,7 @@ export default function SpinPicker({ pool, t, theme, feel, narrow, onOpen, onClo
       if (e.key === " " || e.key === "Spacebar") { e.preventDefault(); e.stopPropagation(); spin(); return; }
       if (e.key === "Enter") {
         e.preventDefault(); e.stopPropagation();
-        if (phase === "landed") onOpen(reel[winIdx].album); else spin();
+        if (phase === "landed" && winner) onOpen(winner); else spin();
         return;
       }
       if (e.key === "ArrowLeft" || e.key === "ArrowRight") e.stopPropagation();
@@ -346,13 +435,8 @@ export default function SpinPicker({ pool, t, theme, feel, narrow, onOpen, onClo
     });
   }
 
-  function chooseMode(m) {
-    setMode(m);
-    try { localStorage.setItem(STYLE_KEY, m); } catch {}
-  }
-
   const landed = phase === "landed";
-  const winner = landed ? reel[winIdx].album : null;
+  const winner = !landed ? null : isGrid ? cells[hl]?.album || null : reel[winIdx].album;
   const spinning = phase === "spinning" || phase === "prepare";
 
   const btnBase = {
@@ -402,16 +486,6 @@ export default function SpinPicker({ pool, t, theme, feel, narrow, onOpen, onClo
           }}>{pool.length} {t.spin_pool}</div>
         )}
         <div style={{ flex: 1 }} />
-        <button onClick={() => chooseMode("flow")} title={t.spin_style_flow} style={iconBtn(flow)}>
-          <svg width="16" height="12" viewBox="0 0 16 12" fill="none" stroke="currentColor" strokeWidth="1.1">
-            <path d="M1 3 L4 4.5 V7.5 L1 9 Z" /><rect x="5.5" y="2" width="5" height="8" /><path d="M15 3 L12 4.5 V7.5 L15 9 Z" />
-          </svg>
-        </button>
-        <button onClick={() => chooseMode("flat")} title={t.spin_style_flat} style={iconBtn(!flow)}>
-          <svg width="16" height="12" viewBox="0 0 16 12" fill="none" stroke="currentColor" strokeWidth="1.1">
-            <rect x="0.5" y="3" width="4" height="6" /><rect x="6" y="3" width="4" height="6" /><rect x="11.5" y="3" width="4" height="6" />
-          </svg>
-        </button>
         <button onClick={toggleMute} title={muted ? "Sound on" : "Sound off"} style={iconBtn(false)}>
           <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.1">
             <path d="M2 5 H4.5 L8 2 V12 L4.5 9 H2 Z" fill="currentColor" stroke="none" />
@@ -427,8 +501,53 @@ export default function SpinPicker({ pool, t, theme, feel, narrow, onOpen, onClo
         }}>{t.close}</button>
       </div>
 
-      {/* Reel */}
+      {/* Reel / grid */}
       <div style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "center", minHeight: 0 }}>
+        {isGrid ? (
+          <div ref={gridRef} style={{
+            flex: 1, minHeight: 0, margin: narrow ? "14px 12px 6px" : "22px 28px 8px",
+            display: "flex", alignItems: "center", justifyContent: "center",
+          }}>
+            <div style={{
+              display: "grid", gap: gridGap,
+              gridTemplateColumns: `repeat(${gridCols}, ${gridCell}px)`,
+            }}>
+              {cells.map((c, i) => {
+                const on = i === hl && (spinning || landed);
+                const isWinner = landed && i === hl;
+                const dim = (spinning || landed) && !on;
+                // grow inwards at the edges so the highlighted sleeve stays on screen
+                const col = i % gridCols, row = Math.floor(i / gridCols);
+                const lastRow = Math.ceil(cells.length / gridCols) - 1;
+                const origin = `${col === 0 ? "left" : col === gridCols - 1 ? "right" : "center"} ${row === 0 ? "top" : row === lastRow ? "bottom" : "center"}`;
+                return (
+                  <div key={c.uid}
+                    onClick={isWinner ? () => onOpen(c.album) : undefined}
+                    style={{
+                      width: gridCell, height: gridCell, position: "relative",
+                      zIndex: on ? 2 : 1,
+                      transformOrigin: origin,
+                      cursor: isWinner ? "pointer" : "default",
+                      transform: isWinner ? "scale(1.14)" : on ? "scale(1.07)" : "scale(1)",
+                      opacity: dim ? (landed ? 0.22 : 0.42) : 1,
+                      filter: dim && landed ? "grayscale(0.7)" : "none",
+                      transition: landed
+                        ? "transform 420ms cubic-bezier(.2,.7,.2,1), opacity 420ms, filter 420ms"
+                        : "transform 90ms ease-out, opacity 140ms",
+                      boxShadow: on ? `0 0 0 2px ${theme.accent}, 0 0 28px ${theme.accent}88` : "0 6px 14px rgba(0,0,0,0.4)",
+                    }}>
+                    <div style={{
+                      width: "100%", height: "100%",
+                      animation: isWinner ? "crate-pop 520ms cubic-bezier(.2,.7,.2,1) forwards" : "none",
+                    }}>
+                      <ReelSleeve album={c.album} size={gridCell} />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ) : (
         <div style={{ position: "relative", padding: "24px 0 18px" }}>
           {/* Pointer */}
           <div ref={pointerRef} style={{
@@ -496,6 +615,7 @@ export default function SpinPicker({ pool, t, theme, feel, narrow, onOpen, onClo
             </div>
           </div>
         </div>
+        )}
 
         {/* Result */}
         <div style={{
@@ -550,7 +670,7 @@ export default function SpinPicker({ pool, t, theme, feel, narrow, onOpen, onClo
         padding: "0 0 16px", textAlign: "center",
         fontFamily: "var(--mono)", fontSize: 9, color: theme.inkDim,
         letterSpacing: "0.18em", textTransform: "uppercase",
-      }}>{narrow ? t.spin_hint_touch : t.spin_hint}</div>
+      }}>{isGrid ? (narrow ? "" : t.spin_hint_grid) : narrow ? t.spin_hint_touch : t.spin_hint}</div>
     </div>
   );
 }
