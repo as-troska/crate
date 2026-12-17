@@ -497,12 +497,61 @@ const FlipThrough = ({ albums, focused, setFocused, onOpen, theme, feel, density
     return () => window.removeEventListener("keydown", onKey);
   }, [albums, focused, onOpen, setFocused]);
 
+  // Touch swipe: drag steps through sleeves, a quick flick carries on a bit
+  const swipeRef = useRef(null);
+  const swipedRef = useRef(false);
+  const [dragging, setDragging] = useState(false);
+  const swipeStep = Math.max(40, Math.round(sleeveSize * 0.28));
+
+  function onTouchStart(e) {
+    if (e.touches.length !== 1) return;
+    const x = e.touches[0].clientX;
+    swipeRef.current = { x0: x, y0: e.touches[0].clientY, start: focused, lastX: x, lastT: e.timeStamp, v: 0, axis: null };
+    swipedRef.current = false;
+  }
+
+  function onTouchMove(e) {
+    const s = swipeRef.current;
+    if (!s) return;
+    const x = e.touches[0].clientX;
+    const dx = x - s.x0;
+    const dy = e.touches[0].clientY - s.y0;
+    if (!s.axis) {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      s.axis = Math.abs(dx) > Math.abs(dy) ? "x" : "y";
+      if (s.axis === "x") setDragging(true);
+    }
+    if (s.axis !== "x") return;
+    swipedRef.current = true;
+    const dt = e.timeStamp - s.lastT;
+    if (dt > 0) s.v = 0.7 * ((x - s.lastX) / dt) + 0.3 * s.v;
+    s.lastX = x; s.lastT = e.timeStamp;
+    const target = s.start - Math.round(dx / swipeStep);
+    setFocused(Math.max(0, Math.min(albums.length - 1, target)));
+  }
+
+  function onTouchEnd() {
+    const s = swipeRef.current;
+    swipeRef.current = null;
+    setDragging(false);
+    if (!s || s.axis !== "x") return;
+    // Flick momentum (v in px/ms)
+    if (Math.abs(s.v) > 0.5) {
+      const extra = Math.round(Math.sign(s.v) * Math.min(12, (Math.abs(s.v) - 0.3) * 6));
+      setFocused((f) => Math.max(0, Math.min(albums.length - 1, f - extra)));
+    }
+  }
+
   const focusedAlbum = albums[Math.min(focused, albums.length - 1)];
   if (!focusedAlbum) return null;
 
   return (
-    <div ref={containerRef} style={{
+    <div ref={containerRef}
+      onTouchStart={onTouchStart} onTouchMove={onTouchMove}
+      onTouchEnd={onTouchEnd} onTouchCancel={onTouchEnd}
+      style={{
       flex: 1, position: "relative", overflow: "hidden", background: theme.bg,
+      touchAction: "pan-y", userSelect: "none", WebkitUserSelect: "none",
       backgroundImage: `linear-gradient(180deg, transparent 60%, ${theme.surface} 100%)`,
     }}>
       <div style={{
@@ -528,13 +577,18 @@ const FlipThrough = ({ albums, focused, setFocused, onOpen, theme, feel, density
             return (
               <div
                 key={album.id}
-                onClick={() => { if (i === focused) onOpen(album); else setFocused(i); }}
+                onClick={() => {
+                  if (swipedRef.current) { swipedRef.current = false; return; }
+                  if (i === focused) onOpen(album); else setFocused(i);
+                }}
                 style={{
                   position: "absolute",
                   width: sleeveSize, height: sleeveSize,
                   left: -sleeveSize / 2, top: 0,
                   transform: `translate3d(${x}px,0,${z}px) rotateY(${rotY}deg) scale(${scale})`,
-                  transition: "transform 360ms cubic-bezier(.2,.7,.2,1), opacity 240ms",
+                  transition: dragging
+                    ? "transform 160ms ease-out, opacity 160ms"
+                    : "transform 360ms cubic-bezier(.2,.7,.2,1), opacity 240ms",
                   cursor: "pointer",
                   opacity: abs > 5 ? 0 : 1,
                   zIndex: 100 - abs,
@@ -620,7 +674,7 @@ const FlipThrough = ({ albums, focused, setFocused, onOpen, theme, feel, density
         fontFamily: "var(--mono)", fontSize: 9, color: theme.inkDim,
         letterSpacing: "0.18em", textTransform: "uppercase", pointerEvents: "none",
       }}>
-        ← → flip · click to open
+        {narrow ? "swipe · tap to open" : "← → flip · click to open"}
       </div>
 
       <NavArrow side="left" onClick={() => setFocused((f) => Math.max(0, f - 1))} theme={theme} disabled={focused === 0} />

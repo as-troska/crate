@@ -111,9 +111,11 @@ export default function SpinPicker({ pool, t, theme, feel, narrow, onOpen, onClo
     && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
   const duration = reduceMotion ? 700 : 5200;
 
-  const size = narrow
-    ? Math.min(170, Math.round(viewW * 0.46))
-    : Math.max(150, Math.min(280, Math.round(viewH * 0.4)));
+  // As large as the screen allows, leaving room for header, result text and a
+  // glimpse of the neighbouring sleeves
+  const size = Math.round(Math.max(140, narrow
+    ? Math.min(viewW * 0.68, viewH - 290)
+    : Math.min(480, viewW * 0.34, viewH - 340)));
   const step = size + GAP;
   const offsetFor = (i) => viewW / 2 - (i * step + size / 2);
 
