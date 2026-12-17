@@ -5,7 +5,7 @@ import { imgUrl } from "./imgUrl";
 // A slot-machine style reel of sleeves that spins through the current
 // selection (folder + search filter) and lands on a random record.
 
-const PAD = 8;               // slots kept on each side of the centre between spins
+const PAD = 16;              // slots kept on each side of the centre between spins
 const MAX_DIST = 72;         // furthest a spin can travel (in sleeves)
 const CENTER = MAX_DIST + PAD;
 const REEL_LEN = CENTER * 2 + 1; // reel extends both ways so it can spin either direction
@@ -90,57 +90,148 @@ const ReelSleeve = ({ album, size }) => {
     </div>
   );
 };
+// Coverflow geometry. Steeper than the main flip view for a more dramatic spin.
+const FLOW_ANGLE = 74;
+const STYLE_KEY = "crate.spin.style";
+
+const easeOut = (t) => 1 - Math.pow(1 - t, 4.5);
 
 export default function SpinPicker({ pool, t, theme, feel, narrow, onOpen, onClose }) {
   const rootRef = useRef(null);
   const viewRef = useRef(null);
-  const trackRef = useRef(null);
   const pointerRef = useRef(null);
-  const rafRef = useRef(null);
+  const slotEls = useRef([]);
+  const shownRef = useRef(new Set());
+  const animRef = useRef(null);
+  const pRef = useRef(CENTER);          // current (fractional) reel position under the pointer
+  const lastTickRef = useRef(CENTER);
   const tick = useTicker();
 
   const [viewW, setViewW] = useState(1000);
   const [viewH, setViewH] = useState(600);
   const [reel, setReel] = useState(() => randomSlots(pool, REEL_LEN, null));
-  const [pos, setPos] = useState(CENTER);
   const [winIdx, setWinIdx] = useState(CENTER);
-  const [dragDx, setDragDx] = useState(0);
-  const [transMs, setTransMs] = useState(0); // 0 = no transition
   const [phase, setPhase] = useState("idle"); // idle | dragging | prepare | spinning | landed
   const [spinId, setSpinId] = useState(0);
+  const [spinMs, setSpinMs] = useState(5000);
   const [muted, setMuted] = useState(() => localStorage.getItem(MUTE_KEY) === "1");
+  const [mode, setMode] = useState(() => localStorage.getItem(STYLE_KEY) || "flow"); // flow | flat
 
   const reduceMotion = typeof window !== "undefined"
     && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 
-  // As large as the screen allows, leaving room for header, result text and a
-  // glimpse of the neighbouring sleeves
-  const size = Math.round(Math.max(140, narrow
-    ? Math.min(viewW * 0.68, viewH - 290)
-    : Math.min(480, viewW * 0.34, viewH - 340)));
+  const flow = mode === "flow";
+  // As large as the screen allows, leaving room for header, result text and hint
+  const size = Math.round(Math.max(130, narrow
+    ? Math.min(viewW * 0.66, viewH - 340)
+    : Math.min(480, viewW * (flow ? 0.3 : 0.34), viewH - 350)));
   const step = size + GAP;
-  const offsetFor = (i) => viewW / 2 - (i * step + size / 2);
+  const rad = (FLOW_ANGLE * Math.PI) / 180;
+  const flowSafeX = (size / 2) * (1 + Math.cos(rad)) + 6;
+  const flowSpacing = Math.round(size * 0.2);
+  // px of finger travel per sleeve while dragging
+  const dragStep = flow ? Math.round(size * 0.42) : step;
+  const reelH = flow ? Math.round(size * 1.12) + 40 : size + 24;
 
   useEffect(() => {
-    const el = viewRef.current;
-    if (!el) return;
-    const ro = new ResizeObserver(([e]) => { setViewW(e.contentRect.width); });
-    ro.observe(el);
-    const ro2 = new ResizeObserver(([e]) => { setViewH(e.contentRect.height); });
-    ro2.observe(rootRef.current);
-    return () => { ro.disconnect(); ro2.disconnect(); };
+    const ro = new ResizeObserver(([e]) => { setViewW(e.contentRect.width); setViewH(e.contentRect.height); });
+    ro.observe(rootRef.current);
+    return () => ro.disconnect();
   }, []);
+
+  // ── Imperative layout: position each sleeve around the fractional position p ──
+  const geomRef = useRef(null);
+  geomRef.current = { flow, size, step, flowSafeX, flowSpacing, viewW, reelH };
+
+  function layout() {
+    const g = geomRef.current;
+    const p = pRef.current;
+    const range = g.flow
+      ? Math.min(14, Math.ceil((g.viewW / 2 - g.flowSafeX) / g.flowSpacing) + 2)
+      : Math.ceil(g.viewW / 2 / g.step) + 1;
+    const lo = Math.max(0, Math.floor(p - range));
+    const hi = Math.min(REEL_LEN - 1, Math.ceil(p + range));
+    const nowShown = new Set();
+    for (let i = lo; i <= hi; i++) {
+      const el = slotEls.current[i];
+      if (!el) continue;
+      const o = i - p;
+      const abs = Math.abs(o);
+      let transform, z;
+      if (g.flow) {
+        const a = Math.max(-1, Math.min(1, o));
+        const x = abs <= 1 ? o * g.flowSafeX : Math.sign(o) * (g.flowSafeX + (abs - 1) * g.flowSpacing);
+        // push back far enough that the angled inner edge stays behind the centre sleeve
+        const depth = -Math.min(abs, 1) * g.size * 0.5 - Math.max(0, abs - 1) * 12;
+        transform = `translate3d(${x}px,0,${depth}px) rotateY(${-a * FLOW_ANGLE}deg)`;
+        z = 1000 - Math.round(abs * 10);
+      } else {
+        transform = `translate3d(${o * g.step}px,0,0)`;
+        z = 1;
+      }
+      el.style.transform = transform;
+      el.style.zIndex = z;
+      el.style.visibility = "visible";
+      nowShown.add(i);
+    }
+    shownRef.current.forEach((i) => {
+      if (!nowShown.has(i) && slotEls.current[i]) slotEls.current[i].style.visibility = "hidden";
+    });
+    shownRef.current = nowShown;
+
+    // tick when a new sleeve reaches the pointer
+    const idx = Math.round(p);
+    if (idx !== lastTickRef.current) {
+      lastTickRef.current = idx;
+      passTick();
+    }
+  }
+
+  function passTick() {
+    if (!mutedRef.current) tick();
+    pointerRef.current?.animate(
+      [{ transform: "translateX(-50%) rotate(-22deg)" }, { transform: "translateX(-50%) rotate(0deg)" }],
+      { duration: 140, easing: "ease-out" }
+    );
+  }
+  const mutedRef = useRef(muted);
+  mutedRef.current = muted;
+
+  function animateTo(target, ms, ease, done) {
+    cancelAnimationFrame(animRef.current);
+    const from = pRef.current;
+    const t0 = performance.now();
+    const frame = (now) => {
+      const k = Math.min(1, (now - t0) / ms);
+      pRef.current = from + (target - from) * ease(k);
+      layout();
+      if (k < 1) animRef.current = requestAnimationFrame(frame);
+      else done?.();
+    };
+    animRef.current = requestAnimationFrame(frame);
+  }
+
+  useEffect(() => () => cancelAnimationFrame(animRef.current), []);
+
+  // Re-layout whenever the DOM or geometry changes (not on every animation frame)
+  useLayoutEffect(() => {
+    lastTickRef.current = Math.round(pRef.current); // no tick from a re-layout
+    layout();
+  }, [reel, mode, size, viewW]);
 
   // dir: 1 = reel moves left (finger swiped left), -1 = right.
   // power: release velocity in px/ms; a harder flick travels further.
   function spin({ dir = 1, power = null } = {}) {
     if (phase === "spinning" || phase === "prepare" || pool.length === 0) return;
+    cancelAnimationFrame(animRef.current);
     const winner = pickWinner(pool);
     const dist = power == null
-      ? 48 + Math.floor(Math.random() * 8)
+      ? 46 + Math.floor(Math.random() * 10)
       : Math.round(Math.max(26, Math.min(MAX_DIST, 26 + power * 16 + Math.random() * 4)));
-    // Keep the slots around the current centre so the reset is invisible
-    const keep = reel.slice(pos - PAD, pos + PAD + 1);
+    // Keep the slots around the current position so the re-centre is invisible
+    const c = Math.round(pRef.current);
+    const frac = pRef.current - c;
+    const keep = reel.slice(c - PAD, c + PAD + 1);
     const left = randomSlots(pool, CENTER - PAD, null);
     const right = randomSlots(pool, CENTER - PAD, keep[keep.length - 1].album);
     const next = [...left, ...keep, ...right];
@@ -152,45 +243,37 @@ export default function SpinPicker({ pool, t, theme, feel, narrow, onOpen, onClo
         if (next[i].album === winner) next[i] = slot(rand(pool.filter((a) => a !== winner)));
       });
     }
+    pRef.current = CENTER + frac;
     setReel(next);
-    setTransMs(0);
-    setPos(CENTER);
     setWinIdx(w);
+    setSpinMs(reduceMotion ? 700 : 3400 + dist * 34);
     setPhase("prepare");
     setSpinId((n) => n + 1);
   }
 
-  // After the reel resets (no transition), force a reflow, then start the spin
+  // Start the spin once the rebuilt reel is in the DOM
   useLayoutEffect(() => {
     if (phase !== "prepare") return;
-    trackRef.current?.getBoundingClientRect();
-    const dist = Math.abs(winIdx - CENTER);
-    setTransMs(reduceMotion ? 700 : 3400 + dist * 34);
-    setDragDx(0);
-    setPos(winIdx);
     setPhase("spinning");
+    const target = winIdx;
+    animateTo(target, spinMs, easeOut, () => {
+      setPhase("landed");
+      rememberWinner(reelRef.current[target].album.id);
+    });
   }, [spinId, phase]);
+  const reelRef = useRef(reel);
+  reelRef.current = reel;
 
-  // ── Drag / swipe the reel to spin ──
-  const dragRef = useRef(null);
-
-  function passTick() {
-    if (!muted) tick();
-    pointerRef.current?.animate(
-      [{ transform: "translateX(-50%) rotate(-22deg)" }, { transform: "translateX(-50%) rotate(0deg)" }],
-      { duration: 140, easing: "ease-out" }
-    );
-  }
-
+  // ── Drag / swipe the reel ──
   function onPointerDown(e) {
     if (phase === "spinning" || phase === "prepare") return;
     if (e.pointerType === "mouse" && e.button !== 0) return;
+    cancelAnimationFrame(animRef.current);
     const d = {
-      x0: e.clientX, y0: e.clientY, lastX: e.clientX, lastT: e.timeStamp, v: 0,
-      axis: null, prevPhase: phase, lastIdx: 0,
+      x0: e.clientX, y0: e.clientY, p0: pRef.current,
+      lastX: e.clientX, lastT: e.timeStamp, v: 0, axis: null, prevPhase: phase,
     };
-    dragRef.current = d;
-    const limit = 3 * step;
+    const limit = 3 * dragStep;
 
     const move = (ev) => {
       const dx = ev.clientX - d.x0;
@@ -198,7 +281,7 @@ export default function SpinPicker({ pool, t, theme, feel, narrow, onOpen, onClo
       if (!d.axis) {
         if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
         d.axis = Math.abs(dx) > Math.abs(dy) ? "x" : "y";
-        if (d.axis === "x") { setTransMs(0); setPhase("dragging"); }
+        if (d.axis === "x") setPhase("dragging");
       }
       if (d.axis !== "x") return;
       const dt = ev.timeStamp - d.lastT;
@@ -206,17 +289,15 @@ export default function SpinPicker({ pool, t, theme, feel, narrow, onOpen, onClo
       d.lastX = ev.clientX; d.lastT = ev.timeStamp;
       // follow the finger, with a soft limit
       const eff = Math.abs(dx) <= limit ? dx : Math.sign(dx) * (limit + (Math.abs(dx) - limit) * 0.25);
-      setDragDx(eff);
-      const idx = Math.round(-eff / step);
-      if (idx !== d.lastIdx) { d.lastIdx = idx; passTick(); }
+      pRef.current = d.p0 - eff / dragStep;
+      layout();
     };
 
     const up = (ev) => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", up);
-      dragRef.current = null;
-      if (d.axis !== "x") return; // a tap — let click handlers run
+      if (d.axis !== "x") return; // a tap: let click handlers run
       const dx = ev.clientX - d.x0;
       // Ignore stale velocity if the finger paused before release
       const v = ev.timeStamp - d.lastT > 80 ? 0 : d.v;
@@ -224,9 +305,8 @@ export default function SpinPicker({ pool, t, theme, feel, narrow, onOpen, onClo
         const dir = (Math.abs(v) > 0.3 ? v : dx) < 0 ? 1 : -1;
         spinRef.current({ dir, power: Math.max(Math.abs(v), 0.4) });
       } else {
-        setTransMs(250);
-        setDragDx(0);
-        setPhase(d.prevPhase === "dragging" ? "idle" : d.prevPhase);
+        const back = d.prevPhase === "dragging" ? "idle" : d.prevPhase;
+        animateTo(d.p0, 260, easeOut, () => setPhase(back));
       }
     };
 
@@ -238,30 +318,6 @@ export default function SpinPicker({ pool, t, theme, feel, narrow, onOpen, onClo
   // Latest spin() for handlers registered in an earlier render
   const spinRef = useRef(spin);
   spinRef.current = spin;
-
-  // Ticking sound + pointer flick each time a sleeve passes the centre
-  useEffect(() => {
-    if (phase !== "spinning") return;
-    let lastIdx = null;
-    const loop = () => {
-      const el = trackRef.current;
-      if (el) {
-        const m = new DOMMatrixReadOnly(getComputedStyle(el).transform);
-        const idx = Math.floor((viewW / 2 - m.m41 + GAP / 2) / step);
-        if (lastIdx !== null && idx !== lastIdx) passTick();
-        lastIdx = idx;
-      }
-      rafRef.current = requestAnimationFrame(loop);
-    };
-    rafRef.current = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(rafRef.current);
-  }, [phase, viewW, step, muted]);
-
-  function onTransitionEnd(e) {
-    if (e.target !== trackRef.current || phase !== "spinning") return;
-    setPhase("landed");
-    rememberWinner(reel[winIdx].album.id);
-  }
 
   // Spin once on open
   useEffect(() => { spin(); }, []);
@@ -290,6 +346,11 @@ export default function SpinPicker({ pool, t, theme, feel, narrow, onOpen, onClo
     });
   }
 
+  function chooseMode(m) {
+    setMode(m);
+    try { localStorage.setItem(STYLE_KEY, m); } catch {}
+  }
+
   const landed = phase === "landed";
   const winner = landed ? reel[winIdx].album : null;
   const spinning = phase === "spinning" || phase === "prepare";
@@ -303,6 +364,18 @@ export default function SpinPicker({ pool, t, theme, feel, narrow, onOpen, onClo
     fontWeight: 600, display: "flex", alignItems: "center", gap: 10,
   };
 
+  const iconBtn = (active) => ({
+    width: 30, height: 30, borderRadius: 4, cursor: "pointer",
+    background: active ? theme.accent : "transparent",
+    border: active ? 0 : `0.5px solid ${theme.hairline}`,
+    color: active ? theme.accentInk : theme.inkMuted,
+    display: "flex", alignItems: "center", justifyContent: "center",
+  });
+
+  const edgeMask = flow
+    ? "linear-gradient(90deg, transparent 0%, #000 12%, #000 88%, transparent 100%)"
+    : "linear-gradient(90deg, transparent 0%, #000 22%, #000 78%, transparent 100%)";
+
   return (
     <div ref={rootRef} style={{
       position: "absolute", inset: 0, zIndex: 450,
@@ -312,14 +385,15 @@ export default function SpinPicker({ pool, t, theme, feel, narrow, onOpen, onClo
     }}>
       {/* Top bar */}
       <div style={{
-        padding: narrow ? "14px 16px" : "16px 22px",
-        display: "flex", alignItems: "center", gap: 14,
+        padding: narrow ? "12px 14px" : "16px 22px",
+        display: "flex", alignItems: "center", gap: narrow ? 8 : 14,
         borderBottom: `0.5px solid ${theme.hairline}`,
       }}>
         <div style={{
           fontFamily: feel.titleSerif ? "var(--display)" : "var(--ui)",
-          fontSize: narrow ? 20 : 24, fontWeight: feel.titleSerif ? 500 : 600,
+          fontSize: narrow ? 18 : 24, fontWeight: feel.titleSerif ? 500 : 600,
           fontStyle: feel.titleSerif ? "italic" : "normal", color: theme.ink,
+          whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", minWidth: 0,
         }}>{t.spin_title}</div>
         {!narrow && (
           <div style={{
@@ -328,11 +402,17 @@ export default function SpinPicker({ pool, t, theme, feel, narrow, onOpen, onClo
           }}>{pool.length} {t.spin_pool}</div>
         )}
         <div style={{ flex: 1 }} />
-        <button onClick={toggleMute} title={muted ? "Sound on" : "Sound off"} style={{
-          width: 30, height: 30, borderRadius: 4, cursor: "pointer",
-          background: "transparent", border: `0.5px solid ${theme.hairline}`, color: theme.inkMuted,
-          display: "flex", alignItems: "center", justifyContent: "center",
-        }}>
+        <button onClick={() => chooseMode("flow")} title={t.spin_style_flow} style={iconBtn(flow)}>
+          <svg width="16" height="12" viewBox="0 0 16 12" fill="none" stroke="currentColor" strokeWidth="1.1">
+            <path d="M1 3 L4 4.5 V7.5 L1 9 Z" /><rect x="5.5" y="2" width="5" height="8" /><path d="M15 3 L12 4.5 V7.5 L15 9 Z" />
+          </svg>
+        </button>
+        <button onClick={() => chooseMode("flat")} title={t.spin_style_flat} style={iconBtn(!flow)}>
+          <svg width="16" height="12" viewBox="0 0 16 12" fill="none" stroke="currentColor" strokeWidth="1.1">
+            <rect x="0.5" y="3" width="4" height="6" /><rect x="6" y="3" width="4" height="6" /><rect x="11.5" y="3" width="4" height="6" />
+          </svg>
+        </button>
+        <button onClick={toggleMute} title={muted ? "Sound on" : "Sound off"} style={iconBtn(false)}>
           <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.1">
             <path d="M2 5 H4.5 L8 2 V12 L4.5 9 H2 Z" fill="currentColor" stroke="none" />
             {muted
@@ -367,44 +447,48 @@ export default function SpinPicker({ pool, t, theme, feel, narrow, onOpen, onClo
           </div>
 
           <div ref={viewRef} onPointerDown={onPointerDown} style={{
-            position: "relative", height: size + 24, overflow: "hidden",
+            position: "relative", height: reelH, overflow: "hidden",
             touchAction: "pan-y", userSelect: "none", WebkitUserSelect: "none",
             cursor: spinning ? "default" : phase === "dragging" ? "grabbing" : "grab",
-            WebkitMaskImage: "linear-gradient(90deg, transparent 0%, #000 22%, #000 78%, transparent 100%)",
-            maskImage: "linear-gradient(90deg, transparent 0%, #000 22%, #000 78%, transparent 100%)",
+            WebkitMaskImage: edgeMask, maskImage: edgeMask,
+            perspective: flow ? Math.round(size * 4) : "none",
+            perspectiveOrigin: "50% 50%",
           }}>
-            <div
-              ref={trackRef}
-              onTransitionEnd={onTransitionEnd}
-              style={{
-                position: "absolute", top: 12, left: 0, height: size,
-                display: "flex", gap: GAP,
-                transform: `translate3d(${offsetFor(pos) + dragDx}px,0,0)`,
-                transition: transMs === 0 ? "none"
-                  : transMs < 1000 ? `transform ${transMs}ms cubic-bezier(.2,.7,.2,1)`
-                  : `transform ${transMs}ms cubic-bezier(0.1, 0.75, 0.12, 1)`,
-                willChange: "transform",
-              }}
-            >
+            <div style={{
+              position: "absolute", left: "50%", top: (reelH - size) / 2,
+              width: 0, height: size, transformStyle: "preserve-3d",
+            }}>
               {reel.map((s, i) => {
                 const isWinner = landed && i === winIdx;
+                const dim = landed && !isWinner;
                 return (
-                  <div key={s.uid} style={{
-                    flex: "0 0 auto", width: size, height: size, position: "relative",
-                    transform: landed && !isWinner ? "scale(0.86)" : "scale(1)",
-                    opacity: landed && !isWinner ? 0.35 : 1,
-                    filter: landed && !isWinner ? "grayscale(0.6)" : "none",
-                    transition: "transform 420ms cubic-bezier(.2,.7,.2,1), opacity 420ms, filter 420ms",
-                    boxShadow: "0 14px 30px rgba(0,0,0,0.45)",
-                    cursor: isWinner ? "pointer" : "default",
-                  }} onClick={isWinner ? () => onOpen(s.album) : undefined}>
+                  <div
+                    key={s.uid}
+                    ref={(el) => { slotEls.current[i] = el; }}
+                    onClick={isWinner ? () => onOpen(s.album) : undefined}
+                    style={{
+                      position: "absolute", left: -size / 2, top: 0,
+                      width: size, height: size,
+                      visibility: "hidden", willChange: "transform",
+                      cursor: isWinner ? "pointer" : "default",
+                    }}
+                  >
                     <div style={{
                       width: "100%", height: "100%",
-                      animation: isWinner ? "crate-pop 520ms cubic-bezier(.2,.7,.2,1) forwards" : "none",
-                      outline: isWinner ? `2px solid ${theme.accent}` : "none",
-                      outlineOffset: 4,
+                      transform: dim && !flow ? "scale(0.86)" : "scale(1)",
+                      opacity: dim ? (flow ? 0.45 : 0.35) : 1,
+                      filter: dim ? "grayscale(0.6)" : "none",
+                      transition: "transform 420ms cubic-bezier(.2,.7,.2,1), opacity 420ms, filter 420ms",
+                      boxShadow: "0 12px 24px rgba(0,0,0,0.45)",
                     }}>
-                      <ReelSleeve album={s.album} size={size} />
+                      <div style={{
+                        width: "100%", height: "100%",
+                        animation: isWinner ? "crate-pop 520ms cubic-bezier(.2,.7,.2,1) forwards" : "none",
+                        outline: isWinner ? `2px solid ${theme.accent}` : "none",
+                        outlineOffset: 4,
+                      }}>
+                        <ReelSleeve album={s.album} size={size} />
+                      </div>
                     </div>
                   </div>
                 );
@@ -425,17 +509,18 @@ export default function SpinPicker({ pool, t, theme, feel, narrow, onOpen, onClo
             }}>
               <div style={{
                 fontFamily: feel.titleSerif ? "var(--display)" : "var(--ui)",
-                fontSize: narrow ? 24 : (feel.titleSerif ? 34 : 26),
+                fontSize: narrow ? 22 : (feel.titleSerif ? 34 : 26),
                 fontWeight: feel.titleSerif ? 500 : 650,
                 fontStyle: feel.titleSerif ? "italic" : "normal",
                 color: theme.ink, lineHeight: 1.1, maxWidth: "90vw",
+                display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden",
               }}>{winner.title}</div>
-              <div style={{ fontFamily: "var(--ui)", fontSize: 15, color: theme.inkMuted }}>
+              <div style={{ fontFamily: "var(--ui)", fontSize: narrow ? 14 : 15, color: theme.inkMuted }}>
                 {winner.artist}
                 {winner.year > 0 && <><span style={{ color: theme.inkDim, margin: "0 6px" }}>·</span>{winner.year}</>}
                 {winner.genres?.[0] && <><span style={{ color: theme.inkDim, margin: "0 6px" }}>·</span>{winner.genres[0]}</>}
               </div>
-              <div style={{ display: "flex", gap: 10, marginTop: 14, flexWrap: "wrap", justifyContent: "center" }}>
+              <div style={{ display: "flex", gap: 10, marginTop: narrow ? 10 : 14, flexWrap: "wrap", justifyContent: "center" }}>
                 <button onClick={() => onOpen(winner)} style={{
                   ...btnBase, background: theme.accent, color: theme.accentInk, border: 0,
                 }}>
@@ -461,13 +546,11 @@ export default function SpinPicker({ pool, t, theme, feel, narrow, onOpen, onClo
         </div>
       </div>
 
-      {(
-        <div style={{
-          padding: "0 0 16px", textAlign: "center",
-          fontFamily: "var(--mono)", fontSize: 9, color: theme.inkDim,
-          letterSpacing: "0.18em", textTransform: "uppercase",
-        }}>{narrow ? t.spin_hint_touch : t.spin_hint}</div>
-      )}
+      <div style={{
+        padding: "0 0 16px", textAlign: "center",
+        fontFamily: "var(--mono)", fontSize: 9, color: theme.inkDim,
+        letterSpacing: "0.18em", textTransform: "uppercase",
+      }}>{narrow ? t.spin_hint_touch : t.spin_hint}</div>
     </div>
   );
 }

@@ -399,7 +399,19 @@ const Header = ({ t, theme, feel, count, view, setView, search, setSearch, sort,
         )}
       </div>
 
-      {folders.length > 1 && (
+      {folders.length > 1 && narrow && (
+        <select value={folder} onChange={(e) => setFolder(e.target.value)} style={{
+          flex: 1, minWidth: 0, height: 30, padding: "0 8px",
+          background: theme.surface, color: theme.ink,
+          border: `0.5px solid ${theme.hairline}`, borderRadius: 4,
+          fontFamily: "var(--ui)", fontSize: 12.5,
+        }}>
+          <option value="all">{t.folder_all}</option>
+          {folders.map((f) => <option key={f.id} value={String(f.id)}>{f.name}</option>)}
+        </select>
+      )}
+
+      {folders.length > 1 && !narrow && (
         <SegControl
           options={[
             { v: "all", l: t.folder_all },
@@ -455,19 +467,23 @@ const NavArrow = ({ side, onClick, theme, disabled }) => (
 const FlipThrough = ({ albums, focused, setFocused, onOpen, theme, feel, density, t, reflection, narrow }) => {
   const containerRef = useRef(null);
   const [containerHeight, setContainerHeight] = useState(700);
+  const [containerWidth, setContainerWidth] = useState(1000);
 
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
-    const ro = new ResizeObserver(([entry]) => setContainerHeight(entry.contentRect.height));
+    const ro = new ResizeObserver(([entry]) => {
+      setContainerHeight(entry.contentRect.height);
+      setContainerWidth(entry.contentRect.width);
+    });
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
 
-  const sleeveSize = Math.min(
-    Math.round(containerHeight * (narrow ? 0.52 : 0.62)),
-    narrow ? 320 : 680
-  );
+  // On mobile, leave room for the counter on top and the title strip below
+  const sleeveSize = narrow
+    ? Math.max(120, Math.min(Math.round(containerHeight - 200), Math.round(containerWidth * 0.62), 320))
+    : Math.min(Math.round(containerHeight * 0.62), 680);
 
   useEffect(() => {
     const el = containerRef.current;
