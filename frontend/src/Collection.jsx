@@ -1285,6 +1285,7 @@ const RecordModal = ({ album: baseAlbum, token, t, theme, feel, onClose, onPlay,
         {/* Left: image */}
         <div style={{
           flex: narrow ? "0 0 auto" : "0 0 44%",
+          minWidth: 0,
           background: theme.bg,
           padding: narrow ? "20px 20px 16px" : 36,
           display: "flex", flexDirection: narrow ? "row" : "column",
@@ -1342,6 +1343,7 @@ const RecordModal = ({ album: baseAlbum, token, t, theme, feel, onClose, onPlay,
             alignItems: narrow ? "flex-start" : "center",
             gap: 14, flex: narrow ? 1 : "none",
             width: narrow ? "auto" : "100%",
+            minWidth: 0,
           }}>
             {images.length > 1 && (
               <div ref={thumbStripRef} style={{
