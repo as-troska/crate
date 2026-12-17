@@ -53,7 +53,9 @@ function sortKey(album, sort, locale) {
   if (!album) return "";
   if (sort === "year") return album.year > 0 ? String(album.year) : "—";
   if (sort === "added") {
-    const d = album.dateAdded ? new Date(album.dateAdded) : null;
+    // stored as unix seconds
+    const v = album.dateAdded;
+    const d = v ? new Date(typeof v === "number" && v < 1e12 ? v * 1000 : v) : null;
     return d && !isNaN(d) ? d.toLocaleDateString(locale || "en-GB", { month: "short", year: "numeric" }) : "—";
   }
   const s = (sort === "title" ? album.title : album.artistsSort || album.artist) || "";
@@ -321,67 +323,74 @@ export default function SpinPicker({ pool, mode = "flow", sort = "added", startA
     return () => ro.disconnect();
   }, [isGrid]);
 
-  // (Re)fill the grid with distinct random records when its size changes
+  // The grid shows a consecutive run of the sorted collection, so neighbours in
+  // the grid are neighbours in the sort (e.g. a stretch of the alphabet).
+  const gridStartRef = useRef(0);
+  function gridWindow(start) {
+    const n = pool.length;
+    const st = Math.max(0, Math.min(start, n - gridCount));
+    gridStartRef.current = st;
+    return pool.slice(st, st + gridCount).map(slot);
+  }
+
+  // (Re)fill the grid when its size changes
   useEffect(() => {
     if (!isGrid || gridCount <= 0 || phase === "spinning") return;
     if (cells.length === gridCount) return;
-    const shuffled = [...pool];
-    for (let i = shuffled.length - 1; i > 0 && i >= shuffled.length - gridCount; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
-    }
-    // shown in the collection's sort order
-    setCells(shuffled.slice(-gridCount).sort((a, b) => poolIndex.get(a) - poolIndex.get(b)).map(slot));
+    const around = startAlbum && poolIndex.has(startAlbum)
+      ? poolIndex.get(startAlbum) - Math.floor(gridCount / 2)
+      : Math.floor(Math.random() * pool.length);
+    setCells(gridWindow(around));
     setHl(-1);
     if (phase === "landed") setPhase("idle");
   }, [isGrid, gridCount]);
 
   useEffect(() => () => timersRef.current.forEach(clearTimeout), []);
 
+  // A light chases through the grid in reading (= sort) order, slows down and
+  // stops on the winner
   function spinGrid() {
     if (cells.length === 0) return;
+    const N = cells.length;
     const winner = pickWinner(pool);
-    let target = cells.findIndex((c) => c.album === winner);
+    const wi = poolIndex.get(winner) ?? 0;
     let nextCells = cells;
-    if (target < 0) {
-      // put the winner where it belongs in the sort order (cells are sorted)
-      const wi = poolIndex.get(winner);
-      const k = cells.findIndex((c) => poolIndex.get(c.album) > wi);
-      target = k < 0 ? cells.length - 1 : k;
-      nextCells = cells.map((c, i) => (i === target ? slot(winner) : c));
+    let target = wi - gridStartRef.current;
+    if (target < 0 || target >= N || cells[target]?.album !== winner) {
+      // jump to the stretch of the sort the winner lives in
+      nextCells = gridWindow(wi - Math.floor(Math.random() * N));
+      target = wi - gridStartRef.current;
       setCells(nextCells);
     }
-    // Random hop sequence that never repeats the last few cells, ending on the target
-    const hops = reduceMotion ? 4 : 24 + Math.floor(Math.random() * 8);
-    const seq = [];
-    let prev = hl;
-    for (let k = 0; k < hops - 1; k++) {
-      let idx;
-      let guard = 0;
-      do { idx = Math.floor(Math.random() * cells.length); guard++; }
-      while (guard < 20 && cells.length > 4 && (idx === prev || seq.slice(-3).includes(idx) || idx === target));
-      seq.push(idx);
-      prev = idx;
-    }
-    seq.push(target);
+    const from = hl >= 0 && hl < N ? hl : 0;
+    let hops = mod(target - from, N) || N;
+    while (hops < Math.max(20, N)) hops += N;
+
+    // Timing: fast at first, then slowing down, about the same total time for any grid size
+    const total = reduceMotion ? 800 : 4600;
+    const weights = Array.from({ length: hops }, (_, k) => 1 + 16 * Math.pow((k + 1) / hops, 3.5));
+    const wsum = weights.reduce((a, b) => a + b, 0);
 
     timersRef.current.forEach(clearTimeout);
     timersRef.current = [];
     setPhase("spinning");
     setSpinId((n) => n + 1);
     let at = 0;
-    seq.forEach((idx, k) => {
-      const x = (k + 1) / seq.length;
-      at += reduceMotion ? 150 : 45 + 430 * x * x * x;
+    for (let k = 0; k < hops; k++) {
+      at += (total * weights[k]) / wsum;
+      const idx = mod(from + k + 1, N);
+      const last = k === hops - 1;
       timersRef.current.push(setTimeout(() => {
         setHl(idx);
         passTick();
-        if (k === seq.length - 1) {
+        const el = sortLabelRef.current;
+        if (el) el.textContent = sortKey(nextCells[idx]?.album, sortRef.current, t.date_locale);
+        if (last) {
           setPhase("landed");
           rememberWinner(nextCells[target].album.id);
         }
       }, at));
-    });
+    }
   }
 
   // ── Drag / swipe the reel ──
@@ -694,8 +703,8 @@ export default function SpinPicker({ pool, mode = "flow", sort = "added", startA
               </div>
             </div>
           ) : (
-            <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 4, marginTop: isGrid ? 20 : 4 }}>
-              {!isGrid && (
+            <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 4, marginTop: 4 }}>
+              {(
                 <div ref={sortLabelRef} style={{
                   fontFamily: feel.titleSerif ? "var(--display)" : "var(--ui)",
                   fontSize: narrow ? 40 : 54, lineHeight: 1, fontWeight: feel.titleSerif ? 500 : 700,

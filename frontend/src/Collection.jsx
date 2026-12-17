@@ -418,6 +418,20 @@ const Header = ({ t, theme, feel, count, view, setView, search, setSearch, sort,
         </select>
       )}
 
+      {narrow && (
+        <select value={sort} onChange={(e) => setSort(e.target.value)} style={{
+          flex: 1, minWidth: 0, height: 30, padding: "0 8px",
+          background: theme.surface, color: theme.ink,
+          border: `0.5px solid ${theme.hairline}`, borderRadius: 4,
+          fontFamily: "var(--ui)", fontSize: 12.5,
+        }}>
+          <option value="added">{t.sort_added}</option>
+          <option value="artist">{t.sort_artist}</option>
+          <option value="title">{t.sort_title}</option>
+          <option value="year">{t.sort_year}</option>
+        </select>
+      )}
+
       {folders.length > 1 && !narrow && (
         <SegControl
           options={[
@@ -1874,7 +1888,11 @@ export default function Collection({ token, prefs, onOpenSettings, onLogout }) {
   const [syncing, setSyncing] = useState(false);
   const [syncCount, setSyncCount] = useState(0);
   const [search, setSearch] = useState("");
-  const [sort, setSort] = useState("added");
+  const [sort, setSortState] = useState(() => {
+    const v = localStorage.getItem("crate.sort");
+    return ["added", "artist", "title", "year"].includes(v) ? v : "added";
+  });
+  const setSort = (v) => { setSortState(v); setFocused(0); try { localStorage.setItem("crate.sort", v); } catch {} };
   const [folders, setFolders] = useState([]);
   const [folder, setFolderState] = useState(() => localStorage.getItem("crate.folder") || "all");
   const setFolder = (v) => { setFolderState(v); setFocused(0); localStorage.setItem("crate.folder", v); };
