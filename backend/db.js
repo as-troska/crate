@@ -14,6 +14,14 @@ db.exec(`
         PRIMARY KEY (user_id, folder_id)
     )
 `);
+// Short-lived cache for Discogs responses that change (e.g. release comments)
+db.exec(`
+    CREATE TABLE IF NOT EXISTS api_cache (
+        url        TEXT    PRIMARY KEY,
+        data       TEXT    NOT NULL,
+        fetched_at INTEGER NOT NULL
+    )
+`);
 const collectionCols = db.prepare("PRAGMA table_info(collections)").all().map(c => c.name);
 if (collectionCols.length > 0 && !collectionCols.includes("folder_id")) {
     db.exec("ALTER TABLE collections ADD COLUMN folder_id INTEGER");

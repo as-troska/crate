@@ -40,6 +40,8 @@ app.get("/discogs/collection", auth.authMiddleware, discogs.getCollection);
 app.get("/discogs/folders", auth.authMiddleware, discogs.getFolders);
 app.get("/discogs/tracklist/:releaseId", auth.authMiddleware, discogs.getTracklist);
 app.post("/discogs/refreshRelease/:releaseId", auth.authMiddleware, discogs.refreshRelease);
+app.get("/discogs/comments/:releaseId", auth.authMiddleware, discogs.getComments);
+app.get("/discogs/commentReplies/:reviewId", auth.authMiddleware, discogs.getCommentReplies);
 
 // ── Last.fm ───────────────────────────────────────────────────────────────────
 app.get("/lastfm/startAuth", auth.authMiddleware, lastfm.startAuth);

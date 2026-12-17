@@ -719,6 +719,154 @@ const GridView = ({ albums, onOpen, theme, feel, density }) => {
   );
 };
 
+// ─── Comments (Discogs release comments) ──────────────────────────────────
+
+const URL_RE = /(https?:\/\/[^\s<>"')\]]+)/g;
+
+const Linkified = ({ text, color }) => (
+  <>
+    {text.split(URL_RE).map((part, i) =>
+      i % 2 === 1 ? (
+        <a key={i} href={part} target="_blank" rel="noopener noreferrer nofollow"
+          style={{ color, wordBreak: "break-all" }}>{part}</a>
+      ) : part
+    )}
+  </>
+);
+
+const CommentItem = ({ c, token, t, theme, depth = 0 }) => {
+  const [replies, setReplies] = useState(null);
+  const [open, setOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const long = c.text.length > 600;
+
+  async function toggleReplies() {
+    if (open) { setOpen(false); return; }
+    setOpen(true);
+    if (replies) return;
+    setLoading(true);
+    try {
+      const res = await fetch(API + `/discogs/commentReplies/${c.id}`, { headers: { Authorization: "Bearer " + token } });
+      const data = await res.json();
+      setReplies(data.comments || []);
+    } catch { setReplies([]); }
+    setLoading(false);
+  }
+
+  const date = c.date ? new Date(c.date).toLocaleDateString(t.date_locale || "en-GB", { year: "numeric", month: "short", day: "numeric" }) : "";
+
+  return (
+    <div style={{
+      padding: depth ? "10px 0 0 14px" : "12px 0",
+      borderTop: depth ? "none" : `0.5px solid ${theme.hairline}`,
+      borderLeft: depth ? `2px solid ${theme.hairline}` : "none",
+      marginLeft: depth ? 4 : 0,
+    }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
+        {c.avatar ? (
+          <img src={imgUrl(c.avatar)} alt="" loading="lazy"
+            style={{ width: 20, height: 20, borderRadius: "50%", objectFit: "cover", background: theme.surface2 }} />
+        ) : (
+          <div style={{ width: 20, height: 20, borderRadius: "50%", background: theme.surface2 }} />
+        )}
+        <a href={`https://www.discogs.com/user/${encodeURIComponent(c.user)}`} target="_blank" rel="noopener noreferrer"
+          style={{ fontFamily: "var(--ui)", fontSize: 13, fontWeight: 600, color: theme.ink, textDecoration: "none" }}>
+          {c.user}
+        </a>
+        <span style={{ fontFamily: "var(--mono)", fontSize: 10.5, color: theme.inkDim, letterSpacing: "0.04em" }}>{date}</span>
+      </div>
+      <div style={{
+        fontFamily: "var(--ui)", fontSize: 13.5, color: theme.inkMuted, lineHeight: 1.55,
+        whiteSpace: "pre-wrap", overflowWrap: "anywhere",
+        ...(long && !expanded ? { maxHeight: "9.3em", overflow: "hidden", WebkitMaskImage: "linear-gradient(180deg, #000 60%, transparent)", maskImage: "linear-gradient(180deg, #000 60%, transparent)" } : {}),
+      }}>
+        <Linkified text={c.text.trim()} color={theme.accent} />
+      </div>
+      <div style={{ display: "flex", gap: 14, marginTop: 6 }}>
+        {long && (
+          <button onClick={() => setExpanded((e) => !e)} style={commentLinkBtn(theme)}>
+            {expanded ? t.comments_less : t.comments_read_more}
+          </button>
+        )}
+        {c.numReplies > 0 && (
+          <button onClick={toggleReplies} style={commentLinkBtn(theme)}>
+            {open ? t.comments_hide_replies : `${c.numReplies} ${t.comments_replies}`}
+            {loading && <Spinner size={9} color={theme.inkMuted} />}
+          </button>
+        )}
+      </div>
+      {open && replies && replies.map((r) => (
+        <CommentItem key={r.id} c={r} token={token} t={t} theme={theme} depth={depth + 1} />
+      ))}
+    </div>
+  );
+};
+
+const commentLinkBtn = (theme) => ({
+  background: "transparent", border: 0, padding: 0, cursor: "pointer",
+  color: theme.accent, fontFamily: "var(--mono)", fontSize: 10.5,
+  letterSpacing: "0.08em", textTransform: "uppercase",
+  display: "flex", alignItems: "center", gap: 6,
+});
+
+const CommentsSection = ({ releaseId, token, t, theme }) => {
+  const [comments, setComments] = useState([]);
+  const [page, setPage] = useState(0);
+  const [pages, setPages] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(false);
+
+  async function load(p) {
+    setLoading(true);
+    try {
+      const res = await fetch(API + `/discogs/comments/${releaseId}?page=${p}`, { headers: { Authorization: "Bearer " + token } });
+      if (!res.ok) throw new Error();
+      const data = await res.json();
+      setComments((prev) => (p === 1 ? data.comments : [...prev, ...data.comments]));
+      setPage(data.page); setPages(data.pages); setTotal(data.total);
+      setError(false);
+    } catch { setError(true); }
+    setLoading(false);
+  }
+
+  useEffect(() => { setComments([]); load(1); }, [releaseId]);
+
+  return (
+    <div>
+      <div style={{
+        fontFamily: "var(--mono)", fontSize: 11, letterSpacing: "0.14em",
+        color: theme.inkMuted, textTransform: "uppercase", marginBottom: 4,
+        display: "flex", alignItems: "center", gap: 8,
+      }}>
+        <svg width="13" height="12" viewBox="0 0 13 12" fill="none">
+          <path d="M1.5 1.5 H11.5 V8.5 H5 L2.5 10.8 V8.5 H1.5 Z" stroke={theme.accent} strokeWidth="1.1" strokeLinejoin="round" />
+        </svg>
+        {t.comments}
+        {total > 0 && <span style={{ color: theme.inkDim }}>({total})</span>}
+        {loading && <Spinner size={10} color={theme.inkMuted} />}
+      </div>
+      {error && comments.length === 0 ? (
+        <div style={{ fontFamily: "var(--ui)", fontSize: 13, color: theme.inkDim, padding: "8px 0" }}>{t.comments_error}</div>
+      ) : !loading && comments.length === 0 ? (
+        <div style={{ fontFamily: "var(--ui)", fontSize: 13, color: theme.inkDim, padding: "8px 0" }}>{t.comments_none}</div>
+      ) : (
+        <>
+          {comments.map((c) => <CommentItem key={c.id} c={c} token={token} t={t} theme={theme} />)}
+          {page < pages && (
+            <button onClick={() => load(page + 1)} disabled={loading} style={{
+              marginTop: 8, padding: "8px 14px", border: `0.5px solid ${theme.hairline}`,
+              background: "transparent", color: theme.inkMuted, cursor: loading ? "default" : "pointer",
+              fontFamily: "var(--mono)", fontSize: 10, letterSpacing: "0.10em", textTransform: "uppercase",
+            }}>{t.comments_more} ({total - comments.length})</button>
+          )}
+        </>
+      )}
+    </div>
+  );
+};
+
 // ─── RecordModal ──────────────────────────────────────────────────────────
 
 const Meta = ({ label, value, theme }) => (
@@ -1209,6 +1357,10 @@ const RecordModal = ({ album: baseAlbum, token, t, theme, feel, onClose, onPlay,
                 </div>
               )}
 
+              {/* Comments for this specific release */}
+              {baseAlbum.releaseId && (
+                <CommentsSection releaseId={baseAlbum.releaseId} token={token} t={t} theme={theme} />
+              )}
 
               {/* Videos */}
               {album.videos?.length > 0 && (

@@ -2,6 +2,7 @@
 -- Run from the backend/ directory:
 --   sqlite3 user.db < CREATESCRIPT.sql
 
+DROP TABLE IF EXISTS api_cache;
 DROP TABLE IF EXISTS releases;
 DROP TABLE IF EXISTS collection_folders;
 DROP TABLE IF EXISTS collections;
@@ -60,6 +61,13 @@ CREATE TABLE collection_folders (
 -- Manual refresh per release via the UI.
 CREATE TABLE releases (
     release_id INTEGER PRIMARY KEY,
+    data       TEXT    NOT NULL,
+    fetched_at INTEGER NOT NULL
+);
+
+-- Short-lived cache for Discogs responses that change (release comments, replies).
+CREATE TABLE api_cache (
+    url        TEXT    PRIMARY KEY,
     data       TEXT    NOT NULL,
     fetched_at INTEGER NOT NULL
 );

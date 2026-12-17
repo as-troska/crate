@@ -224,6 +224,77 @@ async function getTracklist(req, res) {
     });
 }
 
+// ── Release comments ("reviews") ─────────────────────────────────────────────
+// Discogs exposes these at /releases/{id}/reviews (undocumented). Cached for a
+// few hours since new comments can appear.
+
+const COMMENT_TTL = 6 * 60 * 60;
+
+function slimComment(r) {
+    return {
+        id: r.id,
+        text: r.review_plaintext || "",
+        date: r.date_added,
+        user: r.user?.username || "",
+        avatar: r.user?.avatar_url || "",
+        numReplies: r.num_replies || 0,
+    };
+}
+
+async function fetchDiscogsCached(path, userId) {
+    const cached = db.prepare("SELECT data, fetched_at FROM api_cache WHERE url = ?").get(path);
+    if (cached && getTimeStamp() - cached.fetched_at < COMMENT_TTL) return JSON.parse(cached.data);
+
+    const creds = db.prepare("SELECT * FROM user_credentials WHERE user_id = ?").get(userId);
+    const headers = { "User-Agent": "Crate/1.0" };
+    if (creds?.discogs_oauth_token) {
+        headers.Authorization = makeAuthString(creds.discogs_oauth_token, creds.discogs_oauth_token_secret);
+    }
+    const response = await fetch(`https://api.discogs.com/${path}`, { headers });
+    if (!response.ok) {
+        if (cached) return JSON.parse(cached.data); // stale is better than nothing
+        throw new Error(`Discogs ${response.status}`);
+    }
+    const data = await response.json();
+    db.prepare("INSERT OR REPLACE INTO api_cache (url, data, fetched_at) VALUES (?, ?, ?)")
+        .run(path, JSON.stringify(data), getTimeStamp());
+    return data;
+}
+
+function sendComments(res, data) {
+    res.json({
+        page: data.pagination?.page || 1,
+        pages: data.pagination?.pages || 1,
+        total: data.pagination?.items ?? (data.results || []).length,
+        comments: (data.results || [])
+            .filter(r => r.status === "Accepted" || !r.status)
+            .map(slimComment),
+    });
+}
+
+async function getComments(req, res) {
+    const releaseId = parseInt(req.params.releaseId, 10);
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    if (!releaseId) return res.status(400).json({ error: "bad release id" });
+    try {
+        const data = await fetchDiscogsCached(`releases/${releaseId}/reviews?page=${page}&per_page=25`, req.userId);
+        sendComments(res, data);
+    } catch (e) {
+        res.status(502).json({ error: e.message });
+    }
+}
+
+async function getCommentReplies(req, res) {
+    const reviewId = parseInt(req.params.reviewId, 10);
+    if (!reviewId) return res.status(400).json({ error: "bad review id" });
+    try {
+        const data = await fetchDiscogsCached(`reviews/${reviewId}/replies?per_page=50`, req.userId);
+        sendComments(res, data);
+    } catch (e) {
+        res.status(502).json({ error: e.message });
+    }
+}
+
 async function refreshRelease(req, res) {
     const { releaseId } = req.params;
     const creds = db.prepare("SELECT * FROM user_credentials WHERE user_id = ?").get(req.userId);
@@ -238,6 +309,7 @@ async function refreshRelease(req, res) {
 
     db.prepare("INSERT OR REPLACE INTO releases (release_id, data, fetched_at) VALUES (?, ?, ?)")
         .run(releaseId, JSON.stringify(data), getTimeStamp());
+    db.prepare("DELETE FROM api_cache WHERE url LIKE ?").run(`releases/${parseInt(releaseId, 10)}/reviews%`);
 
     res.json({ ok: true });
 }
@@ -250,6 +322,8 @@ exports.getTracklist = getTracklist;
 exports.getFolders = getFolders;
 exports.getFoldersFromDiscogs = getFoldersFromDiscogs;
 exports.refreshRelease = refreshRelease;
+exports.getComments = getComments;
+exports.getCommentReplies = getCommentReplies;
 exports.getCollectionFromDiscogs = getCollectionFromDiscogs;
 exports.makeAuthString = makeAuthString;
 exports.getTimeStamp = getTimeStamp;
