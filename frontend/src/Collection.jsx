@@ -3,6 +3,7 @@ import { API } from "./api";
 import { imgUrl } from "./imgUrl";
 import { cleanArtistName, parseDuration, computeTimestamps } from "./trackUtils";
 import { DIRECTIONS, TYPE_PAIRINGS, I18N } from "./themes";
+import SpinPicker, { DiceIcon } from "./SpinPicker";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────
 
@@ -294,7 +295,7 @@ const SegControl = ({ options, value, onChange, theme, feel, iconOnly = false })
 
 // ─── Header ───────────────────────────────────────────────────────────────
 
-const Header = ({ t, theme, feel, count, view, setView, search, setSearch, sort, setSort, folders, folder, setFolder, syncing, syncCount, onOpenSettings, onForceSync, narrow }) => (
+const Header = ({ t, theme, feel, count, view, setView, search, setSearch, sort, setSort, folders, folder, setFolder, syncing, syncCount, onOpenSettings, onForceSync, onSpin, narrow }) => (
   <header style={{
     padding: narrow ? "12px 16px 10px" : "14px 22px 12px",
     borderBottom: `0.5px solid ${theme.hairline}`,
@@ -335,6 +336,20 @@ const Header = ({ t, theme, feel, count, view, setView, search, setSearch, sort,
           : t.sync_done
         )}
       </button>
+      {onSpin && (
+        <button onClick={onSpin} title={t.spin} style={{
+          height: 30, padding: narrow ? "0 9px" : "0 12px", borderRadius: 4,
+          background: theme.accent, border: 0, color: theme.accentInk, cursor: "pointer",
+          display: "flex", alignItems: "center", gap: 8,
+          fontFamily: feel.uppercase ? "var(--mono)" : "var(--ui)",
+          fontSize: feel.uppercase ? 10 : 12, fontWeight: 600,
+          letterSpacing: feel.uppercase ? "0.10em" : "0.01em",
+          textTransform: feel.uppercase ? "uppercase" : "none",
+        }}>
+          <DiceIcon size={14} />
+          {!narrow && t.spin}
+        </button>
+      )}
       {onOpenSettings && (
         <button onClick={onOpenSettings} style={{
           width: 30, height: 30, borderRadius: 4,
@@ -1627,6 +1642,7 @@ export default function Collection({ token, prefs, onOpenSettings, onLogout }) {
   const [focused, setFocused] = useState(0);
   const [open, setOpen] = useState(null);
   const [playing, setPlaying] = useState(null);
+  const [spinOpen, setSpinOpen] = useState(false);
   const [width, setWidth] = useState(1280);
   const rootRef = useRef(null);
   const pollRef = useRef(null);
@@ -1726,6 +1742,7 @@ export default function Collection({ token, prefs, onOpenSettings, onLogout }) {
         syncing={syncing} syncCount={syncCount}
         onOpenSettings={onOpenSettings}
         onForceSync={() => triggerSync(true)}
+        onSpin={albums.length > 0 ? () => setSpinOpen(true) : undefined}
         narrow={narrow}
       />
 
@@ -1768,6 +1785,20 @@ export default function Collection({ token, prefs, onOpenSettings, onLogout }) {
         />
       ) : (
         <GridView albums={albums} onOpen={setOpen} theme={theme} feel={feel} density={prefs.density} />
+      )}
+
+      {spinOpen && (
+        <SpinPicker
+          pool={albums}
+          t={t} theme={theme} feel={feel} narrow={narrow}
+          onClose={() => setSpinOpen(false)}
+          onOpen={(album) => {
+            setSpinOpen(false);
+            const idx = albums.findIndex((a) => a.id === album.id);
+            if (idx >= 0) setFocused(idx);
+            setOpen(album);
+          }}
+        />
       )}
 
       {open && (

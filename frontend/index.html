@@ -28,6 +28,15 @@
         from { transform: translateY(24px); opacity: 0; }
         to { transform: translateY(0); opacity: 1; }
       }
+      @keyframes crate-pop {
+        0% { transform: scale(1); }
+        40% { transform: scale(1.08); }
+        100% { transform: scale(1.04); }
+      }
+      @keyframes crate-glow {
+        0%, 100% { opacity: 0.35; }
+        50% { opacity: 0.8; }
+      }
       @keyframes crate-slidein-right {
         from { transform: translateX(100%); }
         to { transform: translateX(0); }

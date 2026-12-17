@@ -1,0 +1,402 @@
+import React, { useState, useEffect, useLayoutEffect, useRef } from "react";
+import { imgUrl } from "./imgUrl";
+
+// ─── SpinPicker ───────────────────────────────────────────────────────────
+// A slot-machine style reel of sleeves that spins through the current
+// selection (folder + search filter) and lands on a random record.
+
+const PAD = 8;               // slots kept on each side of the winner between spins
+const WIN_AT = 58;           // reel index the winner lands on
+const REEL_LEN = WIN_AT + PAD + 1;
+const GAP = 14;
+const RECENT_KEY = "crate.spin.recent";
+const MUTE_KEY = "crate.spin.muted";
+
+let uidSeq = 0;
+const slot = (album) => ({ uid: ++uidSeq, album });
+const rand = (pool) => pool[Math.floor(Math.random() * pool.length)];
+
+function loadRecent() {
+  try { return JSON.parse(localStorage.getItem(RECENT_KEY)) || []; } catch { return []; }
+}
+
+function rememberWinner(id) {
+  const next = [id, ...loadRecent().filter((x) => x !== id)].slice(0, 10);
+  try { localStorage.setItem(RECENT_KEY, JSON.stringify(next)); } catch {}
+}
+
+// Avoid repeating recent winners when the pool is big enough
+function pickWinner(pool) {
+  const recent = new Set(loadRecent());
+  const fresh = pool.filter((a) => !recent.has(a.id));
+  return rand(fresh.length >= Math.min(5, pool.length) && fresh.length > 0 ? fresh : pool);
+}
+
+// Fill with random records, but never the same record twice in a row
+function randomSlots(pool, n, prev) {
+  const out = [];
+  let last = prev;
+  for (let i = 0; i < n; i++) {
+    let a = rand(pool);
+    if (pool.length > 1 && a === last) a = rand(pool);
+    out.push(slot(a));
+    last = a;
+  }
+  return out;
+}
+
+// Short mechanical click via WebAudio
+function useTicker() {
+  const ctxRef = useRef(null);
+  return () => {
+    try {
+      if (!ctxRef.current) ctxRef.current = new (window.AudioContext || window.webkitAudioContext)();
+      const ctx = ctxRef.current;
+      if (ctx.state === "suspended") ctx.resume();
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "square";
+      osc.frequency.setValueAtTime(1400 + Math.random() * 200, now);
+      gain.gain.setValueAtTime(0.035, now);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.03);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.035);
+    } catch {}
+  };
+}
+
+const ReelSleeve = ({ album, size }) => {
+  const url = album.coverImage ? imgUrl(album.coverImage) : null;
+  return (
+    <div style={{ width: size, height: size, background: "#111", overflow: "hidden", position: "relative" }}>
+      {url ? (
+        <img src={url} alt="" draggable={false}
+          style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }} />
+      ) : (
+        <div style={{
+          position: "absolute", inset: 0, display: "flex", flexDirection: "column",
+          alignItems: "center", justifyContent: "center", gap: 6, padding: 12,
+          color: "#777", textAlign: "center",
+        }}>
+          <div style={{ fontFamily: "var(--ui)", fontSize: Math.max(10, size * 0.07) }}>{album.title}</div>
+          <div style={{ fontFamily: "var(--mono)", fontSize: Math.max(8, size * 0.05), letterSpacing: "0.08em" }}>
+            {album.artist.toUpperCase()}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default function SpinPicker({ pool, t, theme, feel, narrow, onOpen, onClose }) {
+  const rootRef = useRef(null);
+  const viewRef = useRef(null);
+  const trackRef = useRef(null);
+  const pointerRef = useRef(null);
+  const rafRef = useRef(null);
+  const tick = useTicker();
+
+  const [viewW, setViewW] = useState(1000);
+  const [viewH, setViewH] = useState(600);
+  const [reel, setReel] = useState(() => randomSlots(pool, REEL_LEN, null));
+  const [pos, setPos] = useState(PAD);
+  const [animate, setAnimate] = useState(false);
+  const [phase, setPhase] = useState("idle"); // idle | prepare | spinning | landed
+  const [spinId, setSpinId] = useState(0);
+  const [muted, setMuted] = useState(() => localStorage.getItem(MUTE_KEY) === "1");
+
+  const reduceMotion = typeof window !== "undefined"
+    && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  const duration = reduceMotion ? 700 : 5200;
+
+  const size = narrow
+    ? Math.min(170, Math.round(viewW * 0.46))
+    : Math.max(150, Math.min(280, Math.round(viewH * 0.4)));
+  const step = size + GAP;
+  const offsetFor = (i) => viewW / 2 - (i * step + size / 2);
+
+  useEffect(() => {
+    const el = viewRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(([e]) => { setViewW(e.contentRect.width); });
+    ro.observe(el);
+    const ro2 = new ResizeObserver(([e]) => { setViewH(e.contentRect.height); });
+    ro2.observe(rootRef.current);
+    return () => { ro.disconnect(); ro2.disconnect(); };
+  }, []);
+
+  function spin() {
+    if (phase === "spinning" || phase === "prepare" || pool.length === 0) return;
+    const winner = pickWinner(pool);
+    // Keep the slots around the current centre so the reset is invisible
+    const keep = phase === "idle" ? reel.slice(0, PAD * 2 + 1) : reel.slice(WIN_AT - PAD, WIN_AT + PAD + 1);
+    const rest = randomSlots(pool, REEL_LEN - keep.length, keep[keep.length - 1].album);
+    const next = [...keep, ...rest];
+    next[WIN_AT] = slot(winner);
+    if (pool.length > 1) {
+      // keep neighbours of the winner distinct from it, for a clean landing
+      [WIN_AT - 1, WIN_AT + 1].forEach((i) => {
+        if (next[i].album === winner) next[i] = slot(rand(pool.filter((a) => a !== winner)));
+      });
+    }
+    setReel(next);
+    setAnimate(false);
+    setPos(PAD);
+    setPhase("prepare");
+    setSpinId((n) => n + 1);
+  }
+
+  // After the reel resets (no transition), force a reflow, then start the spin
+  useLayoutEffect(() => {
+    if (phase !== "prepare") return;
+    trackRef.current?.getBoundingClientRect();
+    setAnimate(true);
+    setPos(WIN_AT);
+    setPhase("spinning");
+  }, [spinId, phase]);
+
+  // Ticking sound + pointer flick each time a sleeve passes the centre
+  useEffect(() => {
+    if (phase !== "spinning") return;
+    let lastIdx = null;
+    const loop = () => {
+      const el = trackRef.current;
+      if (el) {
+        const m = new DOMMatrixReadOnly(getComputedStyle(el).transform);
+        const idx = Math.floor((viewW / 2 - m.m41 + GAP / 2) / step);
+        if (lastIdx !== null && idx !== lastIdx) {
+          if (!muted) tick();
+          pointerRef.current?.animate(
+            [{ transform: "translateX(-50%) rotate(-22deg)" }, { transform: "translateX(-50%) rotate(0deg)" }],
+            { duration: 140, easing: "ease-out" }
+          );
+        }
+        lastIdx = idx;
+      }
+      rafRef.current = requestAnimationFrame(loop);
+    };
+    rafRef.current = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(rafRef.current);
+  }, [phase, viewW, step, muted]);
+
+  function onTransitionEnd(e) {
+    if (e.target !== trackRef.current || phase !== "spinning") return;
+    setPhase("landed");
+    rememberWinner(reel[WIN_AT].album.id);
+  }
+
+  // Spin once on open
+  useEffect(() => { spin(); }, []);
+
+  // Keyboard: capture so the flip view behind doesn't react
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.target.tagName === "INPUT") return;
+      if (e.key === "Escape") { e.stopPropagation(); onClose(); return; }
+      if (e.key === " " || e.key === "Spacebar") { e.preventDefault(); e.stopPropagation(); spin(); return; }
+      if (e.key === "Enter") {
+        e.preventDefault(); e.stopPropagation();
+        if (phase === "landed") onOpen(reel[WIN_AT].album); else spin();
+        return;
+      }
+      if (e.key === "ArrowLeft" || e.key === "ArrowRight") e.stopPropagation();
+    };
+    window.addEventListener("keydown", onKey, { capture: true });
+    return () => window.removeEventListener("keydown", onKey, { capture: true });
+  });
+
+  function toggleMute() {
+    setMuted((m) => {
+      try { localStorage.setItem(MUTE_KEY, m ? "0" : "1"); } catch {}
+      return !m;
+    });
+  }
+
+  const landed = phase === "landed";
+  const winner = landed ? reel[WIN_AT].album : null;
+  const spinning = phase === "spinning" || phase === "prepare";
+
+  const btnBase = {
+    padding: "12px 22px", cursor: "pointer",
+    fontFamily: feel.uppercase ? "var(--mono)" : "var(--ui)",
+    fontSize: feel.uppercase ? 12 : 14,
+    letterSpacing: feel.uppercase ? "0.14em" : "0.02em",
+    textTransform: feel.uppercase ? "uppercase" : "none",
+    fontWeight: 600, display: "flex", alignItems: "center", gap: 10,
+  };
+
+  return (
+    <div ref={rootRef} style={{
+      position: "absolute", inset: 0, zIndex: 450,
+      background: `radial-gradient(ellipse at 50% 45%, ${theme.surface} 0%, ${theme.bg} 70%)`,
+      display: "flex", flexDirection: "column",
+      animation: "crate-fadein 220ms ease-out",
+    }}>
+      {/* Top bar */}
+      <div style={{
+        padding: narrow ? "14px 16px" : "16px 22px",
+        display: "flex", alignItems: "center", gap: 14,
+        borderBottom: `0.5px solid ${theme.hairline}`,
+      }}>
+        <div style={{
+          fontFamily: feel.titleSerif ? "var(--display)" : "var(--ui)",
+          fontSize: narrow ? 20 : 24, fontWeight: feel.titleSerif ? 500 : 600,
+          fontStyle: feel.titleSerif ? "italic" : "normal", color: theme.ink,
+        }}>{t.spin_title}</div>
+        {!narrow && (
+          <div style={{
+            fontFamily: "var(--mono)", fontSize: 10.5, letterSpacing: "0.10em",
+            color: theme.inkMuted, textTransform: "uppercase",
+          }}>{pool.length} {t.spin_pool}</div>
+        )}
+        <div style={{ flex: 1 }} />
+        <button onClick={toggleMute} title={muted ? "Sound on" : "Sound off"} style={{
+          width: 30, height: 30, borderRadius: 4, cursor: "pointer",
+          background: "transparent", border: `0.5px solid ${theme.hairline}`, color: theme.inkMuted,
+          display: "flex", alignItems: "center", justifyContent: "center",
+        }}>
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.1">
+            <path d="M2 5 H4.5 L8 2 V12 L4.5 9 H2 Z" fill="currentColor" stroke="none" />
+            {muted
+              ? <><line x1="10" y1="5" x2="13" y2="9" /><line x1="13" y1="5" x2="10" y2="9" /></>
+              : <><path d="M10 4.5 Q11.8 7 10 9.5" /><path d="M11.5 3 Q14.2 7 11.5 11" /></>}
+          </svg>
+        </button>
+        <button onClick={onClose} style={{
+          background: "transparent", border: `0.5px solid ${theme.hairline}`,
+          padding: "6px 12px", color: theme.inkMuted, cursor: "pointer",
+          fontFamily: "var(--mono)", fontSize: 9.5, letterSpacing: "0.10em", textTransform: "uppercase",
+        }}>{t.close}</button>
+      </div>
+
+      {/* Reel */}
+      <div style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "center", minHeight: 0 }}>
+        <div style={{ position: "relative", padding: "24px 0 18px" }}>
+          {/* Pointer */}
+          <div ref={pointerRef} style={{
+            position: "absolute", top: 4, left: "50%", transform: "translateX(-50%)",
+            transformOrigin: "50% 0", zIndex: 3, pointerEvents: "none",
+          }}>
+            <svg width="22" height="28" viewBox="0 0 22 28">
+              <path d="M2 2 H20 L11 26 Z" fill={theme.accent} />
+            </svg>
+          </div>
+          <div style={{
+            position: "absolute", bottom: 4, left: "50%", transform: "translateX(-50%) rotate(180deg)",
+            zIndex: 3, pointerEvents: "none", opacity: 0.5,
+          }}>
+            <svg width="14" height="18" viewBox="0 0 22 28"><path d="M2 2 H20 L11 26 Z" fill={theme.accent} /></svg>
+          </div>
+
+          <div ref={viewRef} style={{
+            position: "relative", height: size + 24, overflow: "hidden",
+            WebkitMaskImage: "linear-gradient(90deg, transparent 0%, #000 22%, #000 78%, transparent 100%)",
+            maskImage: "linear-gradient(90deg, transparent 0%, #000 22%, #000 78%, transparent 100%)",
+          }}>
+            <div
+              ref={trackRef}
+              onTransitionEnd={onTransitionEnd}
+              style={{
+                position: "absolute", top: 12, left: 0, height: size,
+                display: "flex", gap: GAP,
+                transform: `translate3d(${offsetFor(pos)}px,0,0)`,
+                transition: animate ? `transform ${duration}ms cubic-bezier(0.1, 0.75, 0.12, 1)` : "none",
+                willChange: "transform",
+              }}
+            >
+              {reel.map((s, i) => {
+                const isWinner = landed && i === WIN_AT;
+                return (
+                  <div key={s.uid} style={{
+                    flex: "0 0 auto", width: size, height: size, position: "relative",
+                    transform: landed && !isWinner ? "scale(0.86)" : "scale(1)",
+                    opacity: landed && !isWinner ? 0.35 : 1,
+                    filter: landed && !isWinner ? "grayscale(0.6)" : "none",
+                    transition: "transform 420ms cubic-bezier(.2,.7,.2,1), opacity 420ms, filter 420ms",
+                    boxShadow: "0 14px 30px rgba(0,0,0,0.45)",
+                    cursor: isWinner ? "pointer" : "default",
+                  }} onClick={isWinner ? () => onOpen(s.album) : undefined}>
+                    <div style={{
+                      width: "100%", height: "100%",
+                      animation: isWinner ? "crate-pop 520ms cubic-bezier(.2,.7,.2,1) forwards" : "none",
+                      outline: isWinner ? `2px solid ${theme.accent}` : "none",
+                      outlineOffset: 4,
+                    }}>
+                      <ReelSleeve album={s.album} size={size} />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        {/* Result */}
+        <div style={{
+          minHeight: narrow ? 150 : 170, padding: "8px 20px 0",
+          display: "flex", flexDirection: "column", alignItems: "center", gap: 6, textAlign: "center",
+        }}>
+          {winner ? (
+            <div key={spinId} style={{
+              display: "flex", flexDirection: "column", alignItems: "center", gap: 6,
+              animation: "crate-slideup 360ms cubic-bezier(.2,.7,.2,1)",
+            }}>
+              <div style={{
+                fontFamily: feel.titleSerif ? "var(--display)" : "var(--ui)",
+                fontSize: narrow ? 24 : (feel.titleSerif ? 34 : 26),
+                fontWeight: feel.titleSerif ? 500 : 650,
+                fontStyle: feel.titleSerif ? "italic" : "normal",
+                color: theme.ink, lineHeight: 1.1, maxWidth: "90vw",
+              }}>{winner.title}</div>
+              <div style={{ fontFamily: "var(--ui)", fontSize: 15, color: theme.inkMuted }}>
+                {winner.artist}
+                {winner.year > 0 && <><span style={{ color: theme.inkDim, margin: "0 6px" }}>·</span>{winner.year}</>}
+                {winner.genres?.[0] && <><span style={{ color: theme.inkDim, margin: "0 6px" }}>·</span>{winner.genres[0]}</>}
+              </div>
+              <div style={{ display: "flex", gap: 10, marginTop: 14, flexWrap: "wrap", justifyContent: "center" }}>
+                <button onClick={() => onOpen(winner)} style={{
+                  ...btnBase, background: theme.accent, color: theme.accentInk, border: 0,
+                }}>
+                  <svg width="11" height="11" viewBox="0 0 10 10" fill={theme.accentInk}><polygon points="2,1 9,5 2,9" /></svg>
+                  {t.spin_open}
+                </button>
+                <button onClick={spin} style={{
+                  ...btnBase, background: "transparent", color: theme.ink,
+                  border: `0.5px solid ${theme.hairlineStrong}`,
+                }}>
+                  <DiceIcon size={14} />
+                  {t.spin_again}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div style={{
+              fontFamily: "var(--mono)", fontSize: 11, letterSpacing: "0.18em",
+              color: theme.accent, textTransform: "uppercase", marginTop: 20,
+              animation: spinning ? "crate-pulse 1.2s ease-in-out infinite" : "none",
+            }}>{spinning ? t.spin_spinning : ""}</div>
+          )}
+        </div>
+      </div>
+
+      {!narrow && (
+        <div style={{
+          padding: "0 0 16px", textAlign: "center",
+          fontFamily: "var(--mono)", fontSize: 9, color: theme.inkDim,
+          letterSpacing: "0.18em", textTransform: "uppercase",
+        }}>{t.spin_hint}</div>
+      )}
+    </div>
+  );
+}
+
+export const DiceIcon = ({ size = 14 }) => (
+  <svg width={size} height={size} viewBox="0 0 14 14" fill="none">
+    <rect x="1.5" y="1.5" width="11" height="11" rx="2.2" stroke="currentColor" strokeWidth="1.1" />
+    <circle cx="4.6" cy="4.6" r="1" fill="currentColor" />
+    <circle cx="7" cy="7" r="1" fill="currentColor" />
+    <circle cx="9.4" cy="9.4" r="1" fill="currentColor" />
+  </svg>
+);
