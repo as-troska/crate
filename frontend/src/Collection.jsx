@@ -2204,11 +2204,7 @@ export default function Collection({ token, prefs, onOpenSettings, onLogout }) {
   // Fall back to "all" if the saved folder no longer exists (or has no records)
   const activeFolder = folder !== "all" && folders.some((f) => String(f.id) === folder) ? folder : "all";
 
-  const albums = useMemo(() => {
-    const q = search.toLowerCase();
-    let list = activeFolder === "all" ? collection : collection.filter((a) => String(a.folderId) === activeFolder);
-    if (q) list = list.filter((a) => a.title.toLowerCase().includes(q) || a.artist.toLowerCase().includes(q));
-    return [...list].sort((a, b) => {
+  const sortAlbums = useCallback((list) => [...list].sort((a, b) => {
       if (sort === "title") return a.title.localeCompare(b.title);
       if (sort === "year") return (b.year || 0) - (a.year || 0);
       if (sort === "artist") return (a.artistsSort || a.artist).localeCompare(b.artistsSort || b.artist);
@@ -2219,8 +2215,23 @@ export default function Collection({ token, prefs, onOpenSettings, onLogout }) {
       }
       // "added" — newest first
       return (b.dateAdded || 0) - (a.dateAdded || 0);
-    });
-  }, [collection, search, sort, activeFolder]);
+  }), [sort]);
+
+  const folderAlbums = useMemo(() => (
+    activeFolder === "all" ? collection : collection.filter((a) => String(a.folderId) === activeFolder)
+  ), [collection, activeFolder]);
+
+  const albums = useMemo(() => {
+    const q = search.toLowerCase();
+    const list = q ? folderAlbums.filter((a) => a.title.toLowerCase().includes(q) || a.artist.toLowerCase().includes(q)) : folderAlbums;
+    return sortAlbums(list);
+  }, [folderAlbums, search, sortAlbums]);
+
+  // A saved GIF spins through the whole folder, not just the search hits, so
+  // searching for a record first doesn't shrink the reel to a handful of sleeves.
+  // Records outside the folder spin through the whole collection.
+  const gifPoolFolder = useMemo(() => sortAlbums(folderAlbums), [folderAlbums, sortAlbums]);
+  const gifPoolAll = useMemo(() => (activeFolder === "all" ? gifPoolFolder : sortAlbums(collection)), [activeFolder, gifPoolFolder, collection, sortAlbums]);
 
   const isEmpty = !loading && collection.length === 0;
   const isNoResults = !loading && collection.length > 0 && albums.length === 0 && (search.length > 0 || activeFolder !== "all");
@@ -2315,7 +2326,7 @@ export default function Collection({ token, prefs, onOpenSettings, onLogout }) {
       {open && (
         <RecordModal
           album={open} token={token}
-          gifCtx={albums.length > 0 ? { pool: albums, mode: view === "grid" ? "grid" : view === "side" ? "flat" : "flow", sort } : null}
+          gifCtx={collection.length > 0 ? { pool: gifPoolFolder.includes(open) ? gifPoolFolder : gifPoolAll, mode: view === "grid" ? "grid" : view === "side" ? "flat" : "flow", sort } : null}
           t={t} theme={theme} feel={feel}
           narrow={narrow}
           onClose={() => setOpen(null)}

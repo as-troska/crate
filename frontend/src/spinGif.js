@@ -108,13 +108,34 @@ function sleeveCanvas(img, album, s) {
   return c;
 }
 
+// The glow behind the reel, drawn once and reused for every frame. A fixed
+// bit of noise breaks up the banding a 256-colour palette gives a soft gradient;
+// it is the same in every frame, so it costs nothing in the frame diffs.
+const bgCache = new Map();
 function drawBackground(ctx, theme, H) {
-  const g = ctx.createRadialGradient(W / 2, H * 0.45, 0, W / 2, H * 0.45, Math.hypot(W / 2, H * 0.55));
-  g.addColorStop(0, theme.surface);
-  g.addColorStop(0.7, theme.bg);
-  g.addColorStop(1, theme.bg);
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, W, H);
+  const key = `${theme.surface}|${theme.bg}|${H}`;
+  let bg = bgCache.get(key);
+  if (!bg) {
+    bg = document.createElement("canvas");
+    bg.width = W; bg.height = H;
+    const c = bg.getContext("2d", { willReadFrequently: true });
+    const g = c.createRadialGradient(W / 2, H * 0.45, 0, W / 2, H * 0.45, Math.hypot(W / 2, H * 0.55));
+    g.addColorStop(0, theme.surface);
+    g.addColorStop(0.7, theme.bg);
+    g.addColorStop(1, theme.bg);
+    c.fillStyle = g;
+    c.fillRect(0, 0, W, H);
+    const img = c.getImageData(0, 0, W, H);
+    let seed = 1234567;
+    for (let i = 0; i < img.data.length; i += 4) {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      const n = ((seed >> 16) % 7) - 3;
+      img.data[i] += n; img.data[i + 1] += n; img.data[i + 2] += n;
+    }
+    c.putImageData(img, 0, 0);
+    bgCache.set(key, bg);
+  }
+  ctx.drawImage(bg, 0, 0);
 }
 
 function drawPointer(ctx, theme, x, y, angle, scale = 1, alpha = 1, flip = false) {
