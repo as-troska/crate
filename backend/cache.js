@@ -155,6 +155,84 @@ async function startupSync() {
     }
 }
 
+// ── Weekly price refresh ─────────────────────────────────────────────────────
+// Release data (and with it lowest_price, used for sorting by value) is fetched
+// once when a record is synced. This re-fetches releases in anyone's collection
+// that are more than a week old, slowly and one at a time, so prices stay
+// current. It keeps clear of the sync queue, which has priority.
+
+const PRICE_MAX_AGE_S = 7 * 24 * 60 * 60;
+const PRICE_GAP_MS = 2500;          // ~24 req/min, well inside Discogs' 60/min
+const PRICE_CHECK_MS = 60 * 60 * 1000;
+let refreshing = false;
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function refreshStalePrices() {
+    if (refreshing) return;
+    refreshing = true;
+    let done = 0, failed = 0;
+    try {
+        const stale = db.prepare(`
+            SELECT r.release_id,
+                   (SELECT c.user_id FROM collections c
+                      JOIN user_credentials u ON u.user_id = c.user_id
+                     WHERE c.release_id = r.release_id AND u.discogs_oauth_token IS NOT NULL
+                     LIMIT 1) AS user_id
+            FROM releases r
+            WHERE r.fetched_at < ?
+              AND EXISTS (SELECT 1 FROM collections c WHERE c.release_id = r.release_id)
+            ORDER BY r.fetched_at
+        `).all(discogs.getTimeStamp() - PRICE_MAX_AGE_S).filter((r) => r.user_id != null);
+        if (stale.length === 0) return;
+        console.log(`Price refresh: ${stale.length} releases older than a week`);
+
+        const save = db.prepare("UPDATE releases SET data = ?, fetched_at = ? WHERE release_id = ?");
+        const touch = db.prepare("UPDATE releases SET fetched_at = ? WHERE release_id = ?");
+        for (const { release_id, user_id } of stale) {
+            while (state.running) await sleep(5000); // let a running sync finish first
+            const creds = db.prepare(
+                "SELECT discogs_oauth_token, discogs_oauth_token_secret FROM user_credentials WHERE user_id = ?"
+            ).get(user_id);
+            if (!creds?.discogs_oauth_token) continue;
+            try {
+                const response = await fetch(`https://api.discogs.com/releases/${release_id}`, {
+                    headers: {
+                        "Authorization": discogs.makeAuthString(creds.discogs_oauth_token, creds.discogs_oauth_token_secret),
+                        "User-Agent": "Crate/1.0",
+                    },
+                });
+                if (response.status === 429) {
+                    await sleep(60000);
+                    continue; // picked up again next round
+                }
+                if (response.ok) {
+                    save.run(JSON.stringify(await response.json()), discogs.getTimeStamp(), release_id);
+                    done++;
+                } else {
+                    // e.g. removed from Discogs: keep the old data, try again next week
+                    touch.run(discogs.getTimeStamp(), release_id);
+                    failed++;
+                }
+            } catch (e) {
+                failed++;
+            }
+            await sleep(PRICE_GAP_MS);
+        }
+        console.log(`Price refresh done: ${done} updated, ${failed} failed`);
+    } catch (e) {
+        console.error("Price refresh error:", e.message);
+    } finally {
+        refreshing = false;
+    }
+}
+
+function startPriceRefresh() {
+    setTimeout(refreshStalePrices, 2 * 60 * 1000); // after the startup sync has had its go
+    setInterval(refreshStalePrices, PRICE_CHECK_MS);
+}
+
 exports.syncCollection = syncCollection;
+exports.startPriceRefresh = startPriceRefresh;
 exports.getSyncStatus = getSyncStatus;
 exports.startupSync = startupSync;

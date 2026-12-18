@@ -80,5 +80,6 @@ if (require("fs").existsSync(publicDir)) {
 
 app.listen(port, async () => {
     console.log("Backend running at: http://localhost:" + port);
+    cache.startPriceRefresh();
     await cache.startupSync();
 });
