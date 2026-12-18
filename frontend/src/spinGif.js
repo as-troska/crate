@@ -15,6 +15,7 @@ const W = 440;
 
 const easeOut = (t) => 1 - Math.pow(1 - t, 4.5);
 const easeSoft = (t) => 1 - Math.pow(1 - t, 3);
+const easeInOut = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 const clamp01 = (x) => Math.max(0, Math.min(1, x));
 const mod = (a, n) => ((a % n) + n) % n;
 // crate-pop: 1 → 1.08 at 40% → 1.04
@@ -356,7 +357,7 @@ function gridScene(o, covers) {
   return {
     H,
     needed: cells,
-    duration: total + 700,
+    duration: total + 1700,
     draw(ctx, now) {
       let h = -1, hopAt = 0;
       for (let k = 0; k < hops && times[k] <= now; k++) { h = mod(from + k + 1, N); hopAt = times[k]; }
@@ -364,6 +365,9 @@ function gridScene(o, covers) {
       const spinning = h >= 0 && landedAt == null;
       const landK = landedAt == null ? 0 : clamp01((now - landedAt) / 420);
       const popK = landedAt == null ? 0 : clamp01((now - landedAt) / 520);
+      // after the pop, the winner flies to the middle and fills the grid's height
+      const zoomK = landedAt == null ? 0 : easeInOut(clamp01((now - landedAt - 450) / 700));
+      const big = Math.min(gridW, gridH) - 6;
 
       drawBackground(ctx, o.theme, H);
       const order = cells.map((_, i) => i).sort((a, b) => (a === h) - (b === h));
@@ -381,8 +385,19 @@ function gridScene(o, covers) {
         const ox = col === 0 ? 0 : col === cols - 1 ? 1 : 0.5;
         const oy = row === 0 ? 0 : row === lastRow ? 1 : 0.5;
         const x0 = gx + col * (cell + gap), y0 = gy + row * (cell + gap);
-        const s = cell * sc;
-        const x = x0 + (cell - s) * ox, y = y0 + (cell - s) * oy;
+        let s = cell * sc;
+        let x = x0 + (cell - s) * ox, y = y0 + (cell - s) * oy;
+        if (isWinner && zoomK > 0) {
+          // the rest of the grid sinks back behind it
+          ctx.save();
+          ctx.globalAlpha = 0.55 * zoomK;
+          ctx.fillStyle = o.theme.bg;
+          ctx.fillRect(0, 0, W, gy + gridH + 12);
+          ctx.restore();
+          const s1 = big;
+          const x1 = W / 2 - s1 / 2, y1 = gy + gridH / 2 - s1 / 2;
+          x += (x1 - x) * zoomK; y += (y1 - y) * zoomK; s += (s1 - s) * zoomK;
+        }
         ctx.save();
         if (dim) {
           ctx.globalAlpha = landedAt != null ? 0.42 - 0.2 * landK : 0.42;
@@ -390,7 +405,7 @@ function gridScene(o, covers) {
         }
         if (on) {
           ctx.shadowColor = o.theme.accent;
-          ctx.shadowBlur = 24;
+          ctx.shadowBlur = 24 + 16 * zoomK;
         } else {
           ctx.shadowColor = "rgba(0,0,0,0.4)";
           ctx.shadowBlur = 12;
@@ -409,7 +424,8 @@ function gridScene(o, covers) {
         if (on) {
           ctx.strokeStyle = o.theme.accent;
           ctx.lineWidth = 2;
-          ctx.strokeRect(x - 1, y - 1, s + 2, s + 2);
+          const pad = 1 + 4 * zoomK;
+          ctx.strokeRect(x - pad, y - pad, s + pad * 2, s + pad * 2);
         }
       }
       const key = h >= 0 ? sortKey(cells[h], o.sort, o.t.date_locale) : "";
