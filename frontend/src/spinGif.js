@@ -238,7 +238,7 @@ function reelScene(o, covers) {
   return {
     H,
     needed,
-    duration: spinMs + 700,
+    duration: spinMs + (flow ? 1400 : 700),
     draw(ctx, now) {
       const k = clamp01(now / spinMs);
       const p = dist * easeOut(k);
@@ -247,6 +247,9 @@ function reelScene(o, covers) {
       if (idx !== lastIdx) { lastIdx = idx; lastTickAt = now; }
       const landK = landedAt == null ? 0 : clamp01((now - landedAt) / 420);
       const popK = landedAt == null ? 0 : clamp01((now - landedAt) / 520);
+      // coverflow: after the pop the winner keeps growing until it fills the reel
+      const zoomK = flow && landedAt != null ? easeInOut(clamp01((now - landedAt - 450) / 700)) : 0;
+      const winScale = pop(popK) + 0.2 * zoomK;
 
       drawBackground(ctx, o.theme, H);
 
@@ -263,14 +266,15 @@ function reelScene(o, covers) {
         const isWinner = landedAt != null && i === dist;
         const dim = landedAt != null && !isWinner ? landK : 0;
         vctx.save();
-        vctx.globalAlpha = 1 - dim * (flow ? 0.55 : 0.65);
-        if (hasFilter && dim > 0) vctx.filter = `grayscale(${0.6 * dim})`;
+        // coverflow dims the rest by darkening, not fading, so nothing shows through
+        if (!flow || !hasFilter) vctx.globalAlpha = 1 - dim * (flow ? 0.55 : 0.65);
+        if (hasFilter && dim > 0) vctx.filter = flow ? `grayscale(${0.6 * dim}) brightness(${1 - 0.45 * dim})` : `grayscale(${0.6 * dim})`;
         if (flow) {
           const ang = Math.max(-1, Math.min(1, off));
           const x = abs <= 1 ? off * flowSafeX : Math.sign(off) * (flowSafeX + (abs - 1) * flowSpacing);
           const depth = -Math.min(abs, 1) * size * 0.5 - Math.max(0, abs - 1) * 12;
           if (isWinner) {
-            const s = size * pop(popK);
+            const s = size * winScale;
             drawSleeve(vctx, covers.get(a), a, W / 2 - s / 2, reelH / 2 - s / 2, s);
           } else if (dim > 0) {
             // strips overlap a hair; dim the whole sleeve at once so no seams show
@@ -294,7 +298,7 @@ function reelScene(o, covers) {
         }
         vctx.restore();
         if (isWinner) {
-          const s = size * pop(popK);
+          const s = size * winScale;
           vctx.strokeStyle = o.theme.accent;
           vctx.lineWidth = 2;
           vctx.strokeRect(W / 2 - s / 2 - 5, reelH / 2 - s / 2 - 5, s + 10, s + 10);
