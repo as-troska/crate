@@ -9,7 +9,7 @@ import { sortKey } from "./SpinPicker";
 
 const FPS = 20;
 const FRAME_MS = 1000 / FPS;
-const HOLD_MS = 3200;           // last frame stays up this long before the loop restarts
+const HOLD_MS = 5000;           // last frame stays up this long before the loop restarts
 const FLOW_ANGLE = 74;
 const W = 440;
 
