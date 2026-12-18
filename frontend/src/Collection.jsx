@@ -4,6 +4,7 @@ import { imgUrl } from "./imgUrl";
 import { cleanArtistName, parseDuration } from "./trackUtils";
 import { DIRECTIONS, TYPE_PAIRINGS, I18N } from "./themes";
 import SpinPicker, { DiceIcon } from "./SpinPicker";
+import { renderSpinGif } from "./spinGif";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────
 
@@ -1224,7 +1225,6 @@ const RecordModal = ({ album: baseAlbum, token, t, theme, feel, onClose, onPlay,
         ui: css.getPropertyValue("--ui").trim() || "sans-serif",
         mono: css.getPropertyValue("--mono").trim() || "monospace",
       };
-      const { renderSpinGif } = await import("./spinGif");
       const blob = await renderSpinGif(
         { album: baseAlbum, pool: gifCtx.pool, mode: gifCtx.mode, sort: gifCtx.sort, theme, feel, fonts, t },
         (p) => setGifProgress(p),
@@ -1241,7 +1241,7 @@ const RecordModal = ({ album: baseAlbum, token, t, theme, feel, onClose, onPlay,
       setTimeout(() => URL.revokeObjectURL(url), 10000);
     } catch (err) {
       console.error(err);
-      onToast?.(t.save_gif_error);
+      onToast?.(`${t.save_gif_error}${err?.message ? `: ${err.message}` : ""}`);
     }
     setGifProgress(null);
   }

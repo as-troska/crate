@@ -22,7 +22,14 @@ app.use((req, res, next) => {
 // Serve built frontend if public/ exists (production)
 const publicDir = path.join(__dirname, "public");
 if (require("fs").existsSync(publicDir)) {
-    app.use(express.static(publicDir));
+    // Hashed assets can be cached for good; index.html must always be revalidated
+    // so an open tab never points at assets a newer deploy has replaced.
+    app.use(express.static(publicDir, {
+        setHeaders(res, file) {
+            if (file.endsWith(".html")) res.set("Cache-Control", "no-cache");
+            else if (file.includes(`${path.sep}assets${path.sep}`)) res.set("Cache-Control", "public, max-age=31536000, immutable");
+        },
+    }));
 }
 
 // ── Auth ──────────────────────────────────────────────────────────────────────
@@ -66,6 +73,7 @@ app.post("/syncCollection", auth.authMiddleware, (req, res) => {
 // SPA fallback — must be after all API routes
 if (require("fs").existsSync(publicDir)) {
     app.get("*", (req, res) => {
+        res.set("Cache-Control", "no-cache");
         res.sendFile(path.join(publicDir, "index.html"));
     });
 }
