@@ -1146,7 +1146,7 @@ const ImageNavButton = ({ side, onClick }) => (
   </button>
 );
 
-const RecordModal = ({ album: baseAlbum, token, t, theme, feel, onClose, onPlay, onToast, narrow }) => {
+const RecordModal = ({ album: baseAlbum, token, t, theme, feel, onClose, onPlay, onToast, narrow, gifCtx }) => {
   const [detail, setDetail] = useState(null);
   const [plan, setPlan] = useState(null); // { tracks, label } while choosing when it was played
   const planRef = useRef(null);
@@ -1207,6 +1207,40 @@ const RecordModal = ({ album: baseAlbum, token, t, theme, feel, onClose, onPlay,
   }
 
   const album = detail || baseAlbum;
+
+  // A GIF of the picker landing on this record, in the style of the current view
+  const [gifProgress, setGifProgress] = useState(null);
+  async function saveGif(e) {
+    if (gifProgress != null) return;
+    setGifProgress(0);
+    try {
+      const css = getComputedStyle(e.currentTarget);
+      const fonts = {
+        display: css.getPropertyValue("--display").trim() || "serif",
+        ui: css.getPropertyValue("--ui").trim() || "sans-serif",
+        mono: css.getPropertyValue("--mono").trim() || "monospace",
+      };
+      const { renderSpinGif } = await import("./spinGif");
+      const blob = await renderSpinGif(
+        { album: baseAlbum, pool: gifCtx.pool, mode: gifCtx.mode, sort: gifCtx.sort, theme, feel, fonts, t },
+        (p) => setGifProgress(p),
+      );
+      const slug = `${baseAlbum.artist}-${baseAlbum.title}`.toLowerCase()
+        .normalize("NFKD").replace(/[^a-z0-9æøå]+/g, "-").replace(/^-|-$/g, "").slice(0, 60);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `crate-${slug || "spin"}.gif`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    } catch (err) {
+      console.error(err);
+      onToast?.(t.save_gif_error);
+    }
+    setGifProgress(null);
+  }
   const images = detail?.images?.filter((i) => i.uri) || (baseAlbum.coverImage ? [{ uri: baseAlbum.coverImage }] : []);
 
   function stepImage(delta) {
@@ -1384,6 +1418,7 @@ const RecordModal = ({ album: baseAlbum, token, t, theme, feel, onClose, onPlay,
                 {t.play_album}
               </button>
             )}
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             <button onClick={handleRefresh} disabled={refreshing} style={{
               padding: "8px 14px", border: `0.5px solid ${theme.hairline}`,
               background: "transparent", color: theme.inkMuted, cursor: refreshing ? "default" : "pointer",
@@ -1399,6 +1434,19 @@ const RecordModal = ({ album: baseAlbum, token, t, theme, feel, onClose, onPlay,
               )}
               {t.update_release}
             </button>
+            {gifCtx && (
+              <button onClick={saveGif} disabled={gifProgress != null} title={t.save_gif_hint} style={{
+                padding: "8px 14px", border: `0.5px solid ${theme.hairline}`,
+                background: "transparent", color: theme.inkMuted, cursor: gifProgress != null ? "default" : "pointer",
+                fontFamily: "var(--mono)", fontSize: 10, letterSpacing: "0.10em",
+                textTransform: "uppercase", display: "flex", alignItems: "center", gap: 8,
+                fontVariantNumeric: "tabular-nums",
+              }}>
+                {gifProgress != null ? <Spinner size={10} color={theme.inkMuted} /> : <DiceIcon size={11} />}
+                {gifProgress != null ? `${t.save_gif_busy} ${Math.round(gifProgress * 100)}%` : t.save_gif}
+              </button>
+            )}
+            </div>
           </div>
         </div>
 
@@ -2258,6 +2306,7 @@ export default function Collection({ token, prefs, onOpenSettings, onLogout }) {
       {open && (
         <RecordModal
           album={open} token={token}
+          gifCtx={albums.length > 0 ? { pool: albums, mode: view === "grid" ? "grid" : view === "side" ? "flat" : "flow", sort } : null}
           t={t} theme={theme} feel={feel}
           narrow={narrow}
           onClose={() => setOpen(null)}

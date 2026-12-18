@@ -49,7 +49,7 @@ function randomSlots(pool, n, prev) {
 const mod = (a, n) => ((a % n) + n) % n;
 
 // What the current sort is "about" for a record: shown big while the reel spins
-function sortKey(album, sort, locale) {
+export function sortKey(album, sort, locale) {
   if (!album) return "";
   if (sort === "year") return album.year > 0 ? String(album.year) : "—";
   if (sort === "added") {
