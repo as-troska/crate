@@ -52,6 +52,7 @@ const mod = (a, n) => ((a % n) + n) % n;
 export function sortKey(album, sort, locale) {
   if (!album) return "";
   if (sort === "year") return album.year > 0 ? String(album.year) : "—";
+  if (sort === "value") return album.value != null ? `€${Math.round(album.value)}` : "—";
   if (sort === "added") {
     // stored as unix seconds
     const v = album.dateAdded;

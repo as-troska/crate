@@ -30,6 +30,8 @@ function normalizeAlbum(item) {
     format: bi.formats?.[0]?.name || "",
     dateAdded: item.date_added || 0,
     folderId: item.folder_id ?? null,
+    // Lowest current Discogs listing (EUR), as of when the release was last fetched
+    value: typeof item.release_data?.lowest_price === "number" ? item.release_data.lowest_price : null,
   };
 }
 
@@ -429,6 +431,7 @@ const Header = ({ t, theme, feel, count, view, setView, search, setSearch, sort,
           <option value="artist">{t.sort_artist}</option>
           <option value="title">{t.sort_title}</option>
           <option value="year">{t.sort_year}</option>
+          <option value="value">{t.sort_value}</option>
         </select>
       )}
 
@@ -449,6 +452,7 @@ const Header = ({ t, theme, feel, count, view, setView, search, setSearch, sort,
             { v: "artist", l: t.sort_artist },
             { v: "title", l: t.sort_title },
             { v: "year", l: t.sort_year },
+            { v: "value", l: t.sort_value },
           ]}
           value={sort} onChange={setSort} theme={theme} feel={feel}
         />
@@ -2118,7 +2122,7 @@ export default function Collection({ token, prefs, onOpenSettings, onLogout }) {
   const [search, setSearch] = useState("");
   const [sort, setSortState] = useState(() => {
     const v = localStorage.getItem("crate.sort");
-    return ["added", "artist", "title", "year"].includes(v) ? v : "added";
+    return ["added", "artist", "title", "year", "value"].includes(v) ? v : "added";
   });
   const setSort = (v) => { setSortState(v); setFocused(0); try { localStorage.setItem("crate.sort", v); } catch {} };
   const [folders, setFolders] = useState([]);
@@ -2208,6 +2212,11 @@ export default function Collection({ token, prefs, onOpenSettings, onLogout }) {
       if (sort === "title") return a.title.localeCompare(b.title);
       if (sort === "year") return (b.year || 0) - (a.year || 0);
       if (sort === "artist") return (a.artistsSort || a.artist).localeCompare(b.artistsSort || b.artist);
+      if (sort === "value") {
+        // most valuable first; records without a price last
+        if (a.value == null || b.value == null) return (a.value == null) - (b.value == null) || (a.artistsSort || a.artist).localeCompare(b.artistsSort || b.artist);
+        return b.value - a.value;
+      }
       // "added" — newest first
       return (b.dateAdded || 0) - (a.dateAdded || 0);
     });
